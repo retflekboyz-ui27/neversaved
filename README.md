@@ -4,6 +4,8 @@ Cloud storage pribadi yang memakai channel Telegram privat sebagai penyimpanan.
 Seluruh aplikasi berjalan di browser (Next.js, tanpa backend sendiri). Browser berbicara
 langsung ke Telegram lewat MTProto (GramJS, WebSocket). Jadi cocok untuk Vercel.
 
+Demo: <https://neversaved.vercel.app> · Repo: <https://github.com/retflekboyz-ui27/neversaved>
+
 ## Sudah ada
 - Setup API ID / API Hash (disimpan terenkripsi AES-256-GCM di browser, tidak di log, tidak ke server pihak ketiga)
 - Login nomor telepon + kode, verifikasi dua langkah, dan kode QR (plus tombol buka di aplikasi Telegram)
