@@ -1,0 +1,19 @@
+{
+  "name": "Neversaved by Nevercry",
+  "short_name": "Neversaved",
+  "description": "Cloud storage pribadi berbasis channel Telegram.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#050506",
+  "theme_color": "#050506",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

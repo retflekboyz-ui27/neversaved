@@ -1,0 +1,1483 @@
+"use client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, FormEvent } from "react";
+import {
+  Drive,
+  FileItem,
+  createDrive,
+  deleteFile,
+  fetchFileBlob,
+  listDrives,
+  listFiles,
+  saveBlob,
+  saveManifest,
+  uploadFile,
+} from "@/lib/drive";
+import {
+  cachedThumb,
+  cachedVideoThumb,
+  clearThumbs,
+  dropThumb,
+  loadThumb,
+  loadVideoThumb,
+  setThumbLimit,
+  thumbStats,
+} from "@/lib/thumbs";
+import { FileKind, errMsg, fileKind, fmtBytes, fmtDate, guessMime } from "@/lib/format";
+import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "@/lib/settings";
+import { ensureServiceWorker, installStreamBridge } from "@/lib/stream";
+import { reconnectClient } from "@/lib/tg";
+import Gallery, { type GalleryEntry } from "./Gallery";
+import SettingsView from "./Settings";
+import {
+  IconDown,
+  IconFile,
+  IconFolder,
+  IconFolderPlus,
+  IconGallery,
+  IconGrid,
+  IconHome,
+  IconImage,
+  IconList,
+  IconMusic,
+  IconPause,
+  IconPlay,
+  IconPlus,
+  IconSettings,
+  IconTrash,
+  IconVideo,
+} from "./icons";
+
+type View = "home" | "files" | "gallery" | "settings";
+type TransferKind = "up" | "down" | "share";
+type TransferState = "run" | "paused" | "done" | "error" | "dup";
+type Transfer = {
+  id: string;
+  name: string;
+  kind: TransferKind;
+  size: number;
+  progress: number;
+  state: TransferState;
+  error?: string;
+  started: number;
+  speed: number;
+};
+type CtlEntry = {
+  paused: boolean;
+  waiters: (() => void)[];
+  started: number;
+  pausedAt: number;
+  pausedTotal: number;
+  size: number;
+};
+type GalleryState = {
+  entries: GalleryEntry[];
+  index: number;
+};
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("Waktu koneksi habis. Periksa jaringan lalu coba lagi.")), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      }
+    );
+  });
+}
+
+function activeLabel(kind: TransferKind): string {
+  if (kind === "up") return "Mengunggah";
+  if (kind === "share") return "Menyiapkan berbagi";
+  return "Mengunduh";
+}
+
+function KindIcon({ kind }: { kind: FileKind }) {
+  if (kind === "image") return <IconImage />;
+  if (kind === "video") return <IconVideo />;
+  if (kind === "audio") return <IconMusic />;
+  return <IconFile />;
+}
+
+function Thumb({
+  drive,
+  item,
+  thumbKey,
+  big,
+}: {
+  drive: Drive;
+  item: FileItem;
+  thumbKey: string;
+  big?: boolean;
+}) {
+  const kind = fileKind(item.name, item.mime);
+  const canImage = kind === "image" && item.size <= 20 * 1024 * 1024 && !(item.parts && item.parts.length > 1);
+  const canVideo = kind === "video";
+  const canLoad = canImage || canVideo;
+  const [url, setUrl] = useState<string | null>(() => {
+    if (kind === "image") return cachedThumb(thumbKey) ?? null;
+    if (kind === "video") return cachedVideoThumb(thumbKey) ?? null;
+    return null;
+  });
+  const [failed, setFailed] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!canLoad || url || failed) return;
+    const el = ref.current;
+    if (!el) return;
+    let dead = false;
+    const load = () => {
+      const request =
+        kind === "image"
+          ? loadThumb(drive, item, thumbKey)
+          : loadVideoThumb(drive, item, thumbKey);
+      request
+        .then((u) => {
+          if (dead) return;
+          if (u) setUrl(u);
+          else setFailed(true);
+        })
+        .catch(() => {
+          if (!dead) setFailed(true);
+        });
+    };
+    if (typeof IntersectionObserver === "undefined") {
+      load();
+      return () => {
+        dead = true;
+      };
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          io.disconnect();
+          load();
+        }
+      },
+      { rootMargin: "240px" }
+    );
+    io.observe(el);
+    return () => {
+      dead = true;
+      io.disconnect();
+    };
+  }, [canLoad, url, failed, drive, item, thumbKey, kind]);
+
+  return (
+    <div ref={ref} className={`thumb${big ? " big" : ""}`}>
+      {url ? (
+        <>
+          <img src={url} alt="" loading="lazy" />
+          {kind === "video" && (
+            <span className="thumb-play" aria-hidden="true">
+              <IconPlay />
+            </span>
+          )}
+        </>
+      ) : (
+        <span className={`ficon ${kind}`}>
+          <KindIcon kind={kind} />
+        </span>
+      )}
+    </div>
+  );
+}
+
+export default function Dashboard({ meName, onLogout }: { meName: string; onLogout: () => void }) {
+  const [drives, setDrives] = useState<Drive[]>([]);
+  const [idx, setIdx] = useState(0);
+  const [files, setFiles] = useState<FileItem[]>([]);
+  const [folder, setFolder] = useState<string | null>(null);
+  const [view, setView] = useState<View>("home");
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const [transfers, setTransfers] = useState<Transfer[]>([]);
+  const [dlg, setDlg] = useState<null | { kind: "drive" | "folder"; value: string }>(null);
+  const [dlgBusy, setDlgBusy] = useState(false);
+  const [gallery, setGallery] = useState<GalleryState | null>(null);
+  const [online, setOnline] = useState(true);
+  const [netTick, setNetTick] = useState(0);
+
+  const [settings, setSettings] = useState<Settings>(() => ({ ...DEFAULT_SETTINGS }));
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const [thumbInfo, setThumbInfo] = useState({ count: 0, bytes: 0 });
+  const [thumbEpoch, setThumbEpoch] = useState(0);
+  const [storageInfo, setStorageInfo] = useState<{ usage: number; quota: number } | null>(null);
+  const [notifyPermission, setNotifyPermission] = useState<NotificationPermission | "unsupported">("default");
+
+  const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  const controls = useRef<Map<string, CtlEntry>>(new Map());
+  const sharePreparedRef = useRef<{ key: string; blob: Blob } | null>(null);
+
+  const drive: Drive | undefined = drives[idx];
+  const driveId = drive?.manifest.driveId;
+
+  useEffect(() => {
+    setSettings(loadSettings());
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("pure-black", settings.pureBlack);
+    root.classList.toggle("no-glass", !settings.glass);
+    root.classList.toggle("reduce-motion", settings.reduceMotion);
+    setThumbLimit(settings.cacheLimitMB * 1024 * 1024);
+  }, [settings]);
+
+  useEffect(() => {
+    if (typeof Notification === "undefined") setNotifyPermission("unsupported");
+    else setNotifyPermission(Notification.permission);
+  }, []);
+
+  useEffect(() => {
+    if (view !== "settings") return;
+    const refresh = () => setThumbInfo(thumbStats());
+    refresh();
+    const t = setInterval(refresh, 1500);
+    return () => clearInterval(t);
+  }, [view, thumbEpoch]);
+
+  useEffect(() => {
+    if (view !== "settings") return;
+    let dead = false;
+    try {
+      const s: any = navigator.storage;
+      if (s && typeof s.estimate === "function") {
+        s.estimate()
+          .then((e: any) => {
+            if (!dead) setStorageInfo({ usage: Number(e.usage) || 0, quota: Number(e.quota) || 0 });
+          })
+          .catch(() => {});
+      }
+    } catch {}
+    return () => {
+      dead = true;
+    };
+  }, [view]);
+
+  useEffect(() => {
+    installStreamBridge();
+    ensureServiceWorker();
+    if (typeof navigator !== "undefined") setOnline(navigator.onLine !== false);
+    const onOnline = () => {
+      setOnline(true);
+      reconnectClient().then(() => setNetTick((x) => x + 1));
+    };
+    const onOffline = () => setOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      const cs = controls.current;
+      cs.forEach((e) => {
+        e.paused = false;
+        e.waiters.splice(0).forEach((r) => r());
+      });
+      cs.clear();
+      sharePreparedRef.current = null;
+    };
+  }, []);
+
+  function go(v: View) {
+    setError("");
+    if (v === "home") setFolder(null);
+    setView(v);
+  }
+
+  function changeSettings(patch: Partial<Settings>) {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveSettings(next);
+      settingsRef.current = next;
+      return next;
+    });
+  }
+
+  useEffect(() => {
+    let dead = false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setBusy(false);
+      return;
+    }
+    setBusy(true);
+    withTimeout(listDrives(), 15000)
+      .then((d) => {
+        if (dead) return;
+        setDrives(d);
+        setIdx((i) => (i < d.length ? i : 0));
+      })
+      .catch((e) => {
+        if (!dead) setError(errMsg(e));
+      })
+      .finally(() => {
+        if (!dead) setBusy(false);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [netTick]);
+
+  useEffect(() => {
+    if (!drive) {
+      setFiles([]);
+      return;
+    }
+    let dead = false;
+    setFolder(null);
+    setBusy(true);
+    listFiles(drive)
+      .then((f) => !dead && setFiles(f))
+      .catch((e) => !dead && setError(errMsg(e)))
+      .finally(() => !dead && setBusy(false));
+    return () => {
+      dead = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [driveId]);
+
+  const folders = drive?.manifest.folders ?? [];
+  const subfolders = folders.filter((f) => f.parent === folder);
+  const here = files.filter((f) => f.folder === folder);
+  const totalSize = useMemo(() => files.reduce((a, f) => a + f.size, 0), [files]);
+  const recentFiles = useMemo(() => [...files].sort((a, b) => b.at - a.at), [files]);
+  const mediaFiles = useMemo(
+    () => [...files].filter((f) => fileKind(f.name, f.mime) !== "other").sort((a, b) => b.at - a.at),
+    [files]
+  );
+
+  const crumbs = useMemo(() => {
+    const out: { id: string | null; name: string }[] = [{ id: null, name: "Beranda" }];
+    const chain: { id: string; name: string }[] = [];
+    let cur = folder;
+    while (cur) {
+      const f = folders.find((x) => x.id === cur);
+      if (!f) break;
+      chain.unshift({ id: f.id, name: f.name });
+      cur = f.parent;
+    }
+    return out.concat(chain);
+  }, [folder, folders]);
+
+  function addT(t: Transfer) {
+    setTransfers((x) => [t, ...x]);
+  }
+  function patchT(id: string, p: Partial<Transfer>) {
+    setTransfers((x) => x.map((t) => (t.id === id ? { ...t, ...p } : t)));
+  }
+  function newCtl(id: string, size: number) {
+    controls.current.set(id, {
+      paused: false,
+      waiters: [],
+      started: Date.now(),
+      pausedAt: 0,
+      pausedTotal: 0,
+      size,
+    });
+  }
+  function waitFor(id: string) {
+    return async () => {
+      const e = controls.current.get(id);
+      if (!e || !e.paused) return;
+      await new Promise<void>((resolve) => e.waiters.push(resolve));
+    };
+  }
+  function progressFor(id: string, size: number) {
+    return (p: number) => {
+      const e = controls.current.get(id);
+      if (!e) {
+        patchT(id, { progress: p });
+        return;
+      }
+      const now = Date.now();
+      const activeMs = Math.max(50, now - e.started - e.pausedTotal - (e.paused ? now - e.pausedAt : 0));
+      patchT(id, { progress: p, speed: (size * p) / (activeMs / 1000) });
+    };
+  }
+  function pauseTransfer(id: string) {
+    const e = controls.current.get(id);
+    if (!e || e.paused) return;
+    e.paused = true;
+    e.pausedAt = Date.now();
+    patchT(id, { state: "paused" });
+  }
+  function resumeTransfer(id: string) {
+    const e = controls.current.get(id);
+    if (!e || !e.paused) return;
+    e.pausedTotal += Date.now() - e.pausedAt;
+    e.paused = false;
+    const waiters = e.waiters.splice(0);
+    patchT(id, { state: "run" });
+    waiters.forEach((r) => r());
+  }
+
+  function notify(kind: "backup" | "failure", title: string, body: string) {
+    const s = settingsRef.current;
+    if (kind === "backup" && !s.notifyBackup) return;
+    if (kind === "failure" && !s.notifyFailure) return;
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    try {
+      new Notification(title, { body });
+    } catch {}
+  }
+
+  function wifiBlocked(): boolean {
+    if (!settingsRef.current.wifiOnly) return false;
+    const c: any = typeof navigator !== "undefined" ? (navigator as any).connection : null;
+    return !!c && c.type === "cellular";
+  }
+
+  async function ensureFolders(d: Drive, paths: string[]): Promise<Map<string, string>> {
+    let manifest = d.manifest;
+    const map = new Map<string, string>();
+    const sorted = [...new Set(paths.filter(Boolean))].sort(
+      (a, b) => a.split("/").length - b.split("/").length
+    );
+    let changed = false;
+    for (const p of sorted) {
+      const parts = p.split("/").filter(Boolean);
+      let parent: string | null = null;
+      let acc = "";
+      for (const seg of parts) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        let id = map.get(acc);
+        if (!id) {
+          const existing = manifest.folders.find((f) => f.parent === parent && f.name === seg);
+          if (existing) {
+            id = existing.id;
+          } else {
+            id = crypto.randomUUID();
+            manifest = {
+              ...manifest,
+              folders: [...manifest.folders, { id, name: seg.slice(0, 60), parent }],
+            };
+            changed = true;
+          }
+          map.set(acc, id);
+        }
+        parent = id;
+      }
+    }
+    if (changed) {
+      await saveManifest(d, manifest);
+      setDrives((x) =>
+        x.map((item) => (item.manifest.driveId === manifest.driveId ? { ...item, manifest } : item))
+      );
+    }
+    return map;
+  }
+
+  async function uploadOne(d: Drive, f: File, id: string, targetFolder: string | null) {
+    const started = Date.now();
+    addT({ id, name: f.name, kind: "up", size: f.size, progress: 0, state: "run", started, speed: 0 });
+    newCtl(id, f.size);
+    try {
+      const item = await uploadFile(d, f, targetFolder, {
+        waitIfPaused: waitFor(id),
+        onProgress: progressFor(id, f.size),
+        retry: settingsRef.current.retry,
+      });
+      setFiles((x) => [item, ...x]);
+      patchT(id, { state: "done", progress: 1 });
+      notify("backup", "Unggahan selesai", `${f.name} sudah tersimpan di Telegram.`);
+    } catch (e) {
+      const msg = errMsg(e);
+      patchT(id, { state: "error", error: msg });
+      notify("failure", "Unggahan gagal", `${f.name}: ${msg}`);
+    } finally {
+      controls.current.delete(id);
+    }
+  }
+
+  async function onPick(list: FileList | null, opts: { preserve?: boolean } = {}) {
+    if (!list || !list.length) return;
+    const arr = Array.from(list);
+    if (fileInput.current) fileInput.current.value = "";
+    if (folderInput.current) folderInput.current.value = "";
+    if (!drive) {
+      setError("Belum ada drive. Buat drive dulu sebelum mengunggah.");
+      return;
+    }
+    if (wifiBlocked()) {
+      setError("Transfer hanya lewat Wi-Fi diaktifkan di Pengaturan.");
+      return;
+    }
+    const d = drive;
+    const s = settingsRef.current;
+    let folderFor: (f: File) => string | null = () => folder;
+    if (opts.preserve && s.keepFolderStructure) {
+      const dirs = arr.map((f) => {
+        const parts = ((f as any).webkitRelativePath || f.name).split("/");
+        parts.pop();
+        return parts.slice(1).join("/");
+      });
+      let map: Map<string, string>;
+      try {
+        map = await ensureFolders(d, dirs);
+      } catch (e) {
+        setError(errMsg(e));
+        return;
+      }
+      folderFor = (f) => {
+        const parts = ((f as any).webkitRelativePath || f.name).split("/");
+        parts.pop();
+        const p = parts.slice(1).join("/");
+        return p ? map.get(p) ?? folder : folder;
+      };
+    }
+
+    const seen = new Set(files.map((f) => `${f.name.toLowerCase()}\u0000${f.size}`));
+    const tasks: { id: string; f: File; targetFolder: string | null }[] = [];
+    for (const f of arr) {
+      const id = crypto.randomUUID();
+      const key = `${f.name.toLowerCase()}\u0000${f.size}`;
+      if (seen.has(key)) {
+        addT({
+          id,
+          name: f.name,
+          kind: "up",
+          size: f.size,
+          progress: 1,
+          state: "dup",
+          error: "Duplikat — file dengan nama dan ukuran sama sudah ada.",
+          started: Date.now(),
+          speed: 0,
+        });
+        continue;
+      }
+      seen.add(key);
+      if (s.maxFileMB > 0 && f.size > s.maxFileMB * 1024 * 1024) {
+        addT({
+          id,
+          name: f.name,
+          kind: "up",
+          size: f.size,
+          progress: 0,
+          state: "error",
+          error: `Dilewati — lebih besar dari batas ${s.maxFileMB} MB.`,
+          started: Date.now(),
+          speed: 0,
+        });
+        continue;
+      }
+      tasks.push({ id, f, targetFolder: folderFor(f) });
+    }
+
+    let cursor = 0;
+    const parallel = Math.max(1, Math.min(4, s.parallel || 1));
+    const worker = async () => {
+      while (cursor < tasks.length) {
+        const task = tasks[cursor++];
+        await uploadOne(d, task.f, task.id, task.targetFolder);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(parallel, tasks.length) }, () => worker())
+    );
+  }
+
+  function entryOf(f: FileItem): GalleryEntry | null {
+    if (!drive) return null;
+    return { item: f, drive, driveId: drive.manifest.driveId };
+  }
+
+  function openGallery(f: FileItem, pool?: FileItem[]) {
+    if (!drive) return;
+    const kind = fileKind(f.name, f.mime);
+    const base = pool ?? here;
+    let list: FileItem[];
+    if (kind === "other") {
+      list = [f];
+    } else {
+      list = base.filter((x) => fileKind(x.name, x.mime) !== "other");
+      if (!list.some((x) => x.id === f.id)) list = [f, ...list];
+    }
+    const index = Math.max(
+      0,
+      list.findIndex((x) => x.id === f.id)
+    );
+    sharePreparedRef.current = null;
+    setError("");
+    setGallery({
+      entries: list.map((x) => ({ item: x, drive, driveId: drive.manifest.driveId })),
+      index,
+    });
+  }
+
+  function closeGallery() {
+    sharePreparedRef.current = null;
+    setGallery(null);
+  }
+
+  function onGalleryIndex(i: number) {
+    sharePreparedRef.current = null;
+    setGallery((g) => (g ? { ...g, index: i } : g));
+  }
+
+  function removeGalleryEntry(driveIdToRemove: string, id: string) {
+    sharePreparedRef.current = null;
+    setGallery((prev) => {
+      if (!prev) return prev;
+      const entries = prev.entries.filter((e) => !(e.item.id === id && e.driveId === driveIdToRemove));
+      if (!entries.length) return null;
+      return { ...prev, entries, index: Math.min(prev.index, entries.length - 1) };
+    });
+  }
+
+  async function runFetchKind(kind: TransferKind, entry: GalleryEntry): Promise<Blob> {
+    const { item, drive: d } = entry;
+    if (!d) throw new Error("File tidak tersedia.");
+    const id = crypto.randomUUID();
+    const started = Date.now();
+    addT({ id, name: item.name, kind, size: item.size, progress: 0, state: "run", started, speed: 0 });
+    newCtl(id, item.size);
+    let blob: Blob;
+    try {
+      blob = await fetchFileBlob(d, item, {
+        waitIfPaused: waitFor(id),
+        onProgress: progressFor(id, item.size),
+        retry: settingsRef.current.retry,
+      });
+      patchT(id, { state: "done", progress: 1 });
+    } catch (e) {
+      const msg = errMsg(e);
+      patchT(id, { state: "error", error: msg });
+      if (kind !== "share") notify("failure", kind === "down" ? "Unduhan gagal" : "Transfer gagal", `${item.name}: ${msg}`);
+      throw e;
+    } finally {
+      controls.current.delete(id);
+    }
+    return blob;
+  }
+
+  async function downloadEntry(entry: GalleryEntry) {
+    const { item } = entry;
+    try {
+      if (wifiBlocked()) throw new Error("Transfer hanya lewat Wi-Fi diaktifkan di Pengaturan.");
+      const blob = await runFetchKind("down", entry);
+      saveBlob(blob, item.name);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  }
+
+  function downloadItem(f: FileItem) {
+    const e = entryOf(f);
+    if (e) void downloadEntry(e);
+  }
+
+  async function shareEntry(entry: GalleryEntry) {
+    const { item } = entry;
+    const key = `${entry.driveId}:${item.id}`;
+    const nav: any = typeof navigator !== "undefined" ? navigator : null;
+    setError("");
+    if (!nav || typeof nav.share !== "function") {
+      setError("Browser ini belum mendukung berbagi file langsung. File akan diunduh supaya bisa dibagikan manual.");
+      await downloadEntry(entry);
+      return;
+    }
+    if (wifiBlocked()) {
+      setError("Transfer hanya lewat Wi-Fi diaktifkan di Pengaturan.");
+      return;
+    }
+    const mime = guessMime(item.name, item.mime);
+
+    async function doShare(blob: Blob) {
+      const file = new File([blob], item.name, { type: mime });
+      if (typeof nav.canShare === "function") {
+        let ok = false;
+        try {
+          ok = nav.canShare({ files: [file] });
+        } catch {
+          ok = false;
+        }
+        if (!ok) {
+          saveBlob(blob, item.name);
+          setError("Browser ini tidak mendukung berbagi file, jadi file diunduh untuk dibagikan manual.");
+          return;
+        }
+      }
+      try {
+        await nav.share({ files: [file], title: item.name });
+        sharePreparedRef.current = null;
+      } catch (e: any) {
+        if (e?.name === "AbortError") return;
+        if (e?.name === "NotAllowedError") {
+          sharePreparedRef.current = { key, blob };
+          setError("File siap dibagikan. Tekan tombol Bagikan sekali lagi untuk membuka menu berbagi.");
+          return;
+        }
+        throw e;
+      }
+    }
+
+    const prepared = sharePreparedRef.current;
+    if (prepared && prepared.key === key) {
+      try {
+        await doShare(prepared.blob);
+      } catch (e) {
+        setError(errMsg(e));
+      }
+      return;
+    }
+
+    try {
+      if (!online) throw new Error("Tidak ada koneksi internet.");
+      const blob = await runFetchKind("share", entry);
+      const act = nav.userActivation;
+      if (act && typeof act.isActive === "boolean" && !act.isActive) {
+        sharePreparedRef.current = { key, blob };
+        setError("File siap dibagikan. Tekan tombol Bagikan sekali lagi untuk membuka menu berbagi.");
+        return;
+      }
+      await doShare(blob);
+    } catch (e: any) {
+      if (e?.name === "AbortError") return;
+      setError(errMsg(e));
+    }
+  }
+
+  async function deleteEntry(entry: GalleryEntry) {
+    const { item, driveId: dId, drive: d } = entry;
+    if (!d) return;
+    if (!confirm(`Hapus "${item.name}"? File di Telegram akan ikut terhapus.`)) return;
+    try {
+      await deleteFile(d, item);
+      dropThumb(`${dId}:${item.id}`);
+      setFiles((x) => x.filter((f) => f.id !== item.id));
+      removeGalleryEntry(dId, item.id);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  }
+
+  function deleteItem(f: FileItem) {
+    const e = entryOf(f);
+    if (e) void deleteEntry(e);
+  }
+
+  async function submitDialog(e: FormEvent) {
+    e.preventDefault();
+    if (!dlg) return;
+    const name = dlg.value.trim();
+    if (!name) return;
+    setDlgBusy(true);
+    setError("");
+    try {
+      if (dlg.kind === "drive") {
+        const d = await createDrive(name);
+        setDrives((x) => [...x, d]);
+        setIdx(drives.length);
+      } else if (drive) {
+        const m = {
+          ...drive.manifest,
+          folders: [...drive.manifest.folders, { id: crypto.randomUUID(), name: name.slice(0, 60), parent: folder }],
+        };
+        await saveManifest(drive, m);
+        setDrives((x) => x.map((d, i) => (i === idx ? { ...d, manifest: m } : d)));
+      }
+      setDlg(null);
+    } catch (x) {
+      setError(errMsg(x));
+    } finally {
+      setDlgBusy(false);
+    }
+  }
+
+  async function removeCurrentFolder() {
+    if (!drive || !folder) return;
+    const hasChildren = files.some((f) => f.folder === folder) || folders.some((f) => f.parent === folder);
+    if (hasChildren) {
+      setError("Folder harus kosong sebelum dihapus.");
+      return;
+    }
+    const cur = folders.find((f) => f.id === folder);
+    try {
+      const m = { ...drive.manifest, folders: folders.filter((f) => f.id !== folder) };
+      await saveManifest(drive, m);
+      setDrives((x) => x.map((d, i) => (i === idx ? { ...d, manifest: m } : d)));
+      setFolder(cur?.parent ?? null);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  }
+
+  async function rebuildIndex() {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setError("Tidak ada koneksi internet.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const d = await withTimeout(listDrives(), 15000);
+      setDrives(d);
+      let nextIdx = d.findIndex((x) => x.manifest.driveId === driveId);
+      if (nextIdx < 0) nextIdx = 0;
+      setIdx(nextIdx);
+      const cur = d[nextIdx];
+      if (cur) {
+        setFiles(await listFiles(cur));
+        setFolder(null);
+      } else {
+        setFiles([]);
+      }
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function clearThumbCache() {
+    clearThumbs();
+    setThumbInfo(thumbStats());
+    setThumbEpoch((x) => x + 1);
+  }
+
+  function clearCacheAll() {
+    clearThumbs();
+    try {
+      const keys: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("ns.pos:")) keys.push(k);
+      }
+      keys.forEach((k) => localStorage.removeItem(k));
+    } catch {}
+    setThumbInfo(thumbStats());
+    setThumbEpoch((x) => x + 1);
+  }
+
+  async function requestNotifications() {
+    if (typeof Notification === "undefined") return;
+    try {
+      const p = await Notification.requestPermission();
+      setNotifyPermission(p);
+    } catch {}
+  }
+
+  function logoutAndClear() {
+    clearThumbs();
+    onLogout();
+  }
+
+  const active = transfers.find((t) => t.state === "run" || t.state === "paused");
+  const thumbKeyOf = (f: FileItem) => `${drive?.manifest.driveId ?? ""}:${f.id}`;
+  const fileColsStyle = { "--fcols": settings.fileCols } as CSSProperties;
+  const galleryColsStyle = { "--gcols": settings.galleryCols } as CSSProperties;
+
+  return (
+    <div className="app">
+      <nav className="nav glass" aria-label="Navigasi utama">
+        <div className="brand">
+          Neversaved<small>by Nevercry</small>
+        </div>
+        <button aria-current={view === "home" ? "page" : undefined} onClick={() => go("home")}>
+          <IconHome />
+          <span>Beranda</span>
+        </button>
+        <button aria-current={view === "files" ? "page" : undefined} onClick={() => go("files")}>
+          <IconFolder />
+          <span>File</span>
+        </button>
+        <button aria-current={view === "gallery" ? "page" : undefined} onClick={() => go("gallery")}>
+          <IconGallery />
+          <span>Galeri</span>
+        </button>
+        <button aria-current={view === "settings" ? "page" : undefined} onClick={() => go("settings")}>
+          <IconSettings />
+          <span>Pengaturan</span>
+        </button>
+      </nav>
+
+      <main>
+        {view !== "settings" && (
+          <header className="top">
+            <div>
+              <h1>{view === "home" ? "Neversaved" : view === "files" ? "File" : "Galeri"}</h1>
+              {drives.length > 0 && (
+                <select
+                  className="driveSel glass"
+                  aria-label="Pilih drive"
+                  value={idx}
+                  onChange={(e) => {
+                    if (e.target.value === "new") setDlg({ kind: "drive", value: "" });
+                    else setIdx(Number(e.target.value));
+                  }}
+                >
+                  {drives.map((d, i) => (
+                    <option key={d.manifest.driveId} value={i}>
+                      {d.manifest.name}
+                    </option>
+                  ))}
+                  <option value="new">+ Drive baru</option>
+                </select>
+              )}
+            </div>
+            {(view === "home" || view === "files") && drive && (
+              <div className="actions">
+                <button
+                  className="round glass"
+                  aria-label="Folder baru"
+                  onClick={() => setDlg({ kind: "folder", value: "" })}
+                >
+                  <IconFolderPlus />
+                </button>
+                <button
+                  className="round glass"
+                  aria-label="Unggah file"
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <IconPlus />
+                </button>
+              </div>
+            )}
+          </header>
+        )}
+
+        {!online && (
+          <div className="banner info">Kamu sedang offline. Sambungkan internet untuk mengakses file di Telegram.</div>
+        )}
+        {error && (
+          <div className="banner" role="alert" onClick={() => setError("")}>
+            {error}
+          </div>
+        )}
+
+        {view === "home" && (
+          <>
+            {!drive && !busy && (
+              <div className="empty glass">
+                {!online ? (
+                  <>
+                    <b>Sedang offline</b>
+                    Daftar drive membutuhkan koneksi internet.
+                  </>
+                ) : (
+                  <>
+                    <b>Belum ada drive</b>
+                    Drive dibuat sebagai channel Telegram privat di akunmu.
+                    <button className="btn" onClick={() => setDlg({ kind: "drive", value: "Personal Drive" })}>
+                      Buat drive pertama
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            {busy && !drive && <p className="summary">Memuat...</p>}
+
+            {drive && (
+              <>
+                <section className="home-hero glass">
+                  <small>Drive aktif</small>
+                  <h2>{drive.manifest.name}</h2>
+                  <p>
+                    {files.length} file · {fmtBytes(totalSize)} · {folders.length} folder
+                  </p>
+                </section>
+
+                <section className="quick-grid" aria-label="Pintasan">
+                  <button className="quick glass" onClick={() => go("files")}>
+                    <span className="set-ico">
+                      <IconFolder />
+                    </span>
+                    <b>Semua file</b>
+                    <small>{files.length} file di drive</small>
+                  </button>
+                  <button className="quick glass" onClick={() => go("gallery")}>
+                    <span className="set-ico">
+                      <IconGallery />
+                    </span>
+                    <b>Galeri media</b>
+                    <small>{mediaFiles.length} foto, video, audio</small>
+                  </button>
+                </section>
+
+                {settings.recentFiles && (
+                  <section className="home-section" aria-label="File terbaru">
+                    <div className="section-head">
+                      <h2>File terbaru</h2>
+                      {recentFiles.length > 0 && (
+                        <button type="button" onClick={() => go("files")}>
+                          Lihat semua
+                        </button>
+                      )}
+                    </div>
+                    {busy && <p className="summary">Memuat...</p>}
+                    {!busy && recentFiles.length === 0 && (
+                      <div className="empty glass">
+                        <b>Belum ada file</b>
+                        Tekan tombol plus di atas untuk mengunggah file pertama.
+                      </div>
+                    )}
+                    {recentFiles.length > 0 && (
+                      <div className="fgrid" style={fileColsStyle}>
+                        {recentFiles.slice(0, 6).map((f) => (
+                          <article key={f.id || f.msgId} className="fcard glass">
+                            <button
+                              type="button"
+                              className="fcard-open"
+                              onClick={() => openGallery(f, recentFiles)}
+                              aria-label={`Buka ${f.name}`}
+                            >
+                              <Thumb key={`${thumbEpoch}:${thumbKeyOf(f)}`} drive={drive} item={f} thumbKey={thumbKeyOf(f)} big />
+                              <div className="fcard-info">
+                                <h3>{f.name}</h3>
+                                <p>
+                                  {fmtBytes(f.size)} · {fmtDate(f.at)}
+                                </p>
+                              </div>
+                            </button>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {view === "files" && (
+          <>
+            {!drive && !busy && (
+              <div className="empty glass">
+                {!online ? (
+                  <>
+                    <b>Sedang offline</b>
+                    Daftar file membutuhkan koneksi internet.
+                  </>
+                ) : (
+                  <>
+                    <b>Belum ada drive</b>
+                    Buat drive dulu untuk mulai menyimpan file.
+                    <button className="btn" onClick={() => setDlg({ kind: "drive", value: "Personal Drive" })}>
+                      Buat drive pertama
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            {busy && !drive && <p className="summary">Memuat...</p>}
+
+            {drive && (
+              <>
+                <nav className="crumbs" aria-label="Lokasi folder">
+                  {crumbs.map((c, i) => (
+                    <span key={c.id ?? "root"}>
+                      {i > 0 && " / "}
+                      <button onClick={() => setFolder(c.id)}>{c.name}</button>
+                    </span>
+                  ))}
+                  {folder && (
+                    <button
+                      className="mini"
+                      style={{ marginLeft: 8, width: 34, height: 34 }}
+                      aria-label="Hapus folder ini"
+                      onClick={removeCurrentFolder}
+                    >
+                      <IconTrash />
+                    </button>
+                  )}
+                </nav>
+
+                <div className="listhead">
+                  <p className="summary">
+                    {files.length} file · {fmtBytes(totalSize)} di drive ini
+                  </p>
+                  <div className="viewtoggle glass" role="group" aria-label="Tampilan file">
+                    <button
+                      type="button"
+                      aria-pressed={settings.fileGrid}
+                      aria-label="Tampilan grid"
+                      title="Grid"
+                      onClick={() => changeSettings({ fileGrid: true })}
+                    >
+                      <IconGrid />
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!settings.fileGrid}
+                      aria-label="Tampilan daftar"
+                      title="Daftar"
+                      onClick={() => changeSettings({ fileGrid: false })}
+                    >
+                      <IconList />
+                    </button>
+                  </div>
+                </div>
+
+                {subfolders.length > 0 && (
+                  <section className="grid" aria-label="Folder">
+                    {subfolders.map((f, i) => {
+                      const inFiles = files.filter((x) => x.folder === f.id);
+                      const size = inFiles.reduce((a, x) => a + x.size, 0);
+                      const subs = folders.filter((x) => x.parent === f.id).length;
+                      return (
+                        <button key={f.id} className={`folder v${i % 4}`} onClick={() => setFolder(f.id)}>
+                          <div className="head">
+                            <i />
+                            <i />
+                            <i />
+                            <div className="stamp">{drive.manifest.name}</div>
+                          </div>
+                          <div className="body">
+                            <div className="tab" />
+                            <div className="txt">
+                              <h3>{f.name}</h3>
+                              <p>{subs > 0 ? `${subs} subfolder` : "Folder"}</p>
+                            </div>
+                            <div className="meta">
+                              <b>
+                                {inFiles.length}
+                                <small>file</small>
+                              </b>
+                              <span>{fmtBytes(size)}</span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {here.length > 0 && settings.fileGrid && (
+                  <section
+                    className="fgrid"
+                    style={{ marginTop: subfolders.length ? 14 : 0, ...fileColsStyle }}
+                    aria-label="File"
+                  >
+                    {here.map((f) => (
+                      <article key={f.id || f.msgId} className="fcard glass">
+                        <button
+                          type="button"
+                          className="fcard-open"
+                          onClick={() => openGallery(f)}
+                          aria-label={`Buka ${f.name}`}
+                        >
+                          <Thumb key={`${thumbEpoch}:${thumbKeyOf(f)}`} drive={drive} item={f} thumbKey={thumbKeyOf(f)} big />
+                          <div className="fcard-info">
+                            <h3>{f.name}</h3>
+                            <p>
+                              {fmtBytes(f.size)} · {fmtDate(f.at)}
+                              {f.parts && f.parts.length > 1 ? ` · ${f.parts.length} bagian` : ""}
+                            </p>
+                          </div>
+                        </button>
+                        <div className="fcard-actions">
+                          <button
+                            type="button"
+                            className="mini"
+                            aria-label={`Unduh ${f.name}`}
+                            onClick={() => downloadItem(f)}
+                          >
+                            <IconDown />
+                          </button>
+                          <button
+                            type="button"
+                            className="mini"
+                            aria-label={`Hapus ${f.name}`}
+                            onClick={() => deleteItem(f)}
+                          >
+                            <IconTrash />
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </section>
+                )}
+
+                {here.length > 0 && !settings.fileGrid && (
+                  <section className="stack" style={{ marginTop: subfolders.length ? 14 : 0 }} aria-label="File">
+                    {here.map((f) => (
+                      <div key={f.id || f.msgId} className="row glass file-row">
+                        <button
+                          type="button"
+                          className="file-main"
+                          onClick={() => openGallery(f)}
+                          aria-label={`Buka ${f.name}`}
+                        >
+                          <Thumb key={`${thumbEpoch}:${thumbKeyOf(f)}`} drive={drive} item={f} thumbKey={thumbKeyOf(f)} />
+                          <div className="info">
+                            <h3>{f.name}</h3>
+                            <p>
+                              {fmtBytes(f.size)} · {fmtDate(f.at)}
+                              {f.parts && f.parts.length > 1 ? ` · ${f.parts.length} bagian` : ""}
+                            </p>
+                          </div>
+                        </button>
+                        <div className="end">
+                          <button
+                            type="button"
+                            className="mini"
+                            aria-label={`Unduh ${f.name}`}
+                            onClick={() => downloadItem(f)}
+                          >
+                            <IconDown />
+                          </button>
+                          <button
+                            type="button"
+                            className="mini"
+                            aria-label={`Hapus ${f.name}`}
+                            onClick={() => deleteItem(f)}
+                          >
+                            <IconTrash />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                )}
+
+                {!busy && here.length === 0 && subfolders.length === 0 && (
+                  <div className="empty glass">
+                    <b>Folder ini kosong</b>
+                    Tekan tombol plus untuk mengunggah file.
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {view === "gallery" && (
+          <>
+            {!drive && !busy && (
+              <div className="empty glass">
+                <b>Belum ada drive</b>
+                Buat drive dan unggah media untuk melihat galeri.
+              </div>
+            )}
+            {busy && !drive && <p className="summary">Memuat...</p>}
+            {drive && (
+              <>
+                <div className="listhead">
+                  <p className="summary">
+                    {mediaFiles.length} media · {fmtBytes(mediaFiles.reduce((a, f) => a + f.size, 0))}
+                  </p>
+                  <div className="viewtoggle glass" role="group" aria-label="Tampilan galeri">
+                    <button
+                      type="button"
+                      aria-pressed={settings.galleryGrid}
+                      aria-label="Tampilan grid galeri"
+                      title="Grid"
+                      onClick={() => changeSettings({ galleryGrid: true })}
+                    >
+                      <IconGrid />
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!settings.galleryGrid}
+                      aria-label="Tampilan daftar galeri"
+                      title="Daftar"
+                      onClick={() => changeSettings({ galleryGrid: false })}
+                    >
+                      <IconList />
+                    </button>
+                  </div>
+                </div>
+
+                {busy && <p className="summary">Memuat...</p>}
+                {!busy && mediaFiles.length === 0 && (
+                  <div className="empty glass">
+                    <b>Belum ada media</b>
+                    Unggah foto, video, atau audio untuk melihatnya di galeri.
+                  </div>
+                )}
+
+                {mediaFiles.length > 0 && settings.galleryGrid && (
+                  <section className="tgrid" style={galleryColsStyle} aria-label="Galeri media">
+                    {mediaFiles.map((f) => {
+                      const kind = fileKind(f.name, f.mime);
+                      return (
+                        <button
+                          key={f.id || f.msgId}
+                          type="button"
+                          className="tile glass"
+                          onClick={() => openGallery(f, mediaFiles)}
+                          aria-label={`Buka ${f.name}`}
+                        >
+                          <Thumb key={`${thumbEpoch}:${thumbKeyOf(f)}`} drive={drive} item={f} thumbKey={thumbKeyOf(f)} big />
+                          <span className="tile-cap">
+                            <span className={`tile-kind ${kind}`}>
+                              <KindIcon kind={kind} />
+                            </span>
+                            <span className="tile-name">{f.name}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {mediaFiles.length > 0 && !settings.galleryGrid && (
+                  <section className="stack" aria-label="Galeri media">
+                    {mediaFiles.map((f) => (
+                      <div key={f.id || f.msgId} className="row glass file-row">
+                        <button
+                          type="button"
+                          className="file-main"
+                          onClick={() => openGallery(f, mediaFiles)}
+                          aria-label={`Buka ${f.name}`}
+                        >
+                          <Thumb key={`${thumbEpoch}:${thumbKeyOf(f)}`} drive={drive} item={f} thumbKey={thumbKeyOf(f)} />
+                          <div className="info">
+                            <h3>{f.name}</h3>
+                            <p>
+                              {fmtBytes(f.size)} · {fmtDate(f.at)}
+                            </p>
+                          </div>
+                        </button>
+                        <div className="end">
+                          <button
+                            type="button"
+                            className="mini"
+                            aria-label={`Unduh ${f.name}`}
+                            onClick={() => downloadItem(f)}
+                          >
+                            <IconDown />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {view === "settings" && (
+          <SettingsView
+            meName={meName}
+            settings={settings}
+            onChange={changeSettings}
+            drives={drives}
+            drive={drive}
+            fileCount={files.length}
+            totalSize={totalSize}
+            transfers={transfers}
+            thumbInfo={thumbInfo}
+            storageInfo={storageInfo}
+            notifyPermission={notifyPermission}
+            onLogout={logoutAndClear}
+            onRebuild={() => void rebuildIndex()}
+            onManageDrives={() => go("files")}
+            onBackupFiles={() => fileInput.current?.click()}
+            onBackupFolder={() => folderInput.current?.click()}
+            onClearThumbs={clearThumbCache}
+            onClearCache={clearCacheAll}
+            onRequestNotifications={() => void requestNotifications()}
+            onPauseTransfer={pauseTransfer}
+            onResumeTransfer={resumeTransfer}
+          />
+        )}
+      </main>
+
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => void onPick(e.target.files)}
+      />
+      <input
+        ref={folderInput}
+        type="file"
+        multiple
+        hidden
+        // @ts-expect-error atribut non-standar untuk memilih folder
+        webkitdirectory=""
+        onChange={(e) => void onPick(e.target.files, { preserve: true })}
+      />
+
+      {active && (
+        <div className="transfer">
+          <div className="transfer-in glass" role="status" aria-live="polite">
+            <div className="grab" />
+            <div className="t-row">
+              <div style={{ minWidth: 0 }}>
+                <div className="pct">{Math.round(active.progress * 100)}%</div>
+                <div className="t-info">
+                  <b>{active.name}</b> · {activeLabel(active.kind)} ·{" "}
+                  {active.state === "paused" ? "Dijeda" : `${fmtBytes(active.speed)}/s`}
+                </div>
+              </div>
+              <button
+                type="button"
+                className={`pbtn${active.state === "paused" ? " is-paused" : ""}`}
+                aria-label={active.state === "run" ? "Jeda transfer" : "Lanjutkan transfer"}
+                onClick={() => (active.state === "run" ? pauseTransfer(active.id) : resumeTransfer(active.id))}
+              >
+                {active.state === "run" ? <IconPause /> : <IconPlay />}
+              </button>
+            </div>
+            <div className="bar">
+              <i style={{ width: `${Math.round(active.progress * 100)}%` }} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {gallery && (
+        <>
+          <Gallery
+            entries={gallery.entries}
+            index={gallery.index}
+            onIndex={onGalleryIndex}
+            onClose={closeGallery}
+            onShare={(entry) => void shareEntry(entry)}
+            onDownload={(entry) => void downloadEntry(entry)}
+            onDelete={(entry) => void deleteEntry(entry)}
+            streaming={settings.streaming}
+            resumePlayback={settings.resumePlayback}
+            autoplayNext={settings.autoplayNext}
+          />
+          {error && (
+            <div className="toast glass" role="alert" onClick={() => setError("")}>
+              {error}
+            </div>
+          )}
+        </>
+      )}
+
+      {dlg && (
+        <div className="scrim" onClick={() => !dlgBusy && setDlg(null)}>
+          <form className="modal glass" onClick={(e) => e.stopPropagation()} onSubmit={submitDialog}>
+            <h2>{dlg.kind === "drive" ? "Drive baru" : "Folder baru"}</h2>
+            <div className="field">
+              <label htmlFor="dname">Nama</label>
+              <input
+                id="dname"
+                type="text"
+                value={dlg.value}
+                maxLength={60}
+                autoFocus
+                onChange={(e) => setDlg({ ...dlg, value: e.target.value })}
+              />
+            </div>
+            {dlg.kind === "drive" && (
+              <p className="hint">Dibuat sebagai channel Telegram privat baru di akunmu.</p>
+            )}
+            <button className="btn" type="submit" disabled={dlgBusy || !dlg.value.trim()}>
+              {dlgBusy ? "Membuat..." : "Buat"}
+            </button>
+            <button className="btn ghost" type="button" disabled={dlgBusy} onClick={() => setDlg(null)}>
+              Batal
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
