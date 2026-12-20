@@ -90,14 +90,16 @@ Demo: <https://neversaved.vercel.app> · Repo web: <https://github.com/retflekbo
   dikirim ke Telegram.
 
 ## Aplikasi Android (APK)
-Repo terpisah: <https://github.com/retflekboyz-ui27/neversaved-android>. APK dibangun otomatis
-lewat GitHub Actions: web app ini diekspor statis (`npm run build:android`, output
-`.next-export/`) lalu dibundel ke shell Capacitor Android. Workflow di repo Android mengambil
-repo ini dari branch `main`, jadi setiap push ke `main` di repo web bisa memicu build ulang
-(manual lewat Actions → Run workflow). Di aplikasi Android, `saveBlob()` memakai bridge native
-`NeversavedNative` untuk menyimpan unduhan ke `Download/Neversaved/`, dan bridge yang sama
-menyediakan secure store Android Keystore untuk sesi login + kunci drive (tidak perlu sandi tiap
-membuka APK). Ikon launcher memakai gambar logo glass Neversaved yang disertakan di repo Android.
+Repo terpisah: <https://github.com/retflekboyz-ui27/neversaved-android>. APK **release bertanda tangan**
+dibangun otomatis lewat GitHub Actions: web app ini diekspor statis (`npm run build:android`, output
+`.next-export/`) lalu dibundel ke shell Capacitor Android, ditandatangani dengan keystore rilis dari
+GitHub Secrets, dan `versionCode` naik tiap build sehingga update bisa dipasang tanpa uninstall.
+Workflow di repo Android mengambil repo ini dari branch `main`, jadi setiap push ke `main` di repo
+web bisa memicu build ulang (manual lewat Actions → Run workflow). Di aplikasi Android, `saveBlob()`
+memakai bridge native `NeversavedNative` untuk menyimpan unduhan ke `Download/Neversaved/`, dan
+bridge yang sama menyediakan secure store Android Keystore untuk sesi login + kunci drive (tidak
+perlu sandi tiap membuka APK). Ikon launcher memakai gambar logo glass Neversaved yang disertakan di
+repo Android.
 
 ## Jalankan lokal
 ```
