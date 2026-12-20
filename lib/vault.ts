@@ -1,6 +1,8 @@
 // Brankas lokal: API ID, API Hash, dan sesi Telegram dienkripsi AES-256-GCM
 // dengan kunci dari kata sandi perangkat (PBKDF2-SHA256). Tidak pernah keluar dari browser.
 
+import { secureGetItem, secureRemoveItem, secureSetItem } from "./secure";
+
 const KEY = "ns.vault.v1";
 const ITER = 600_000;
 const enc = new TextEncoder();
@@ -10,17 +12,11 @@ export type VaultData = { apiId: number; apiHash: string; session: string };
 
 const SESSION_KEY = "ns.session.v1";
 
-/** Simpan sesi terdekripsi sementara di sessionStorage agar refresh tidak perlu kata sandi. */
-export function saveSessionCache(data: VaultData & { pass: string }): void {
-  try {
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify(data));
-  } catch {}
-}
+type CachedSession = VaultData & { pass: string };
 
-export function loadSessionCache(): (VaultData & { pass: string }) | null {
+function parseSession(raw: string | null): CachedSession | null {
+  if (!raw) return null;
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
     const j = JSON.parse(raw);
     if (
       typeof j?.apiId !== "number" ||
@@ -36,10 +32,39 @@ export function loadSessionCache(): (VaultData & { pass: string }) | null {
   }
 }
 
+/**
+ * Simpan sesi terdekripsi agar refresh tidak perlu kata sandi.
+ * Di web: sessionStorage (hilang saat tab ditutup).
+ * Di APK: juga disimpan ke secure store Android (Keystore AES-GCM) supaya
+ * membuka ulang aplikasi tidak meminta kata sandi perangkat lagi.
+ */
+export function saveSessionCache(data: CachedSession): void {
+  const raw = JSON.stringify(data);
+  try {
+    sessionStorage.setItem(SESSION_KEY, raw);
+  } catch {}
+  secureSetItem(SESSION_KEY, raw);
+}
+
+export function loadSessionCache(): CachedSession | null {
+  try {
+    const fromSession = parseSession(sessionStorage.getItem(SESSION_KEY));
+    if (fromSession) return fromSession;
+  } catch {}
+  const fromSecure = parseSession(secureGetItem(SESSION_KEY));
+  if (fromSecure) {
+    try {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(fromSecure));
+    } catch {}
+  }
+  return fromSecure;
+}
+
 export function clearSessionCache(): void {
   try {
     sessionStorage.removeItem(SESSION_KEY);
   } catch {}
+  secureRemoveItem(SESSION_KEY);
 }
 
 function b64(u: Uint8Array): string {

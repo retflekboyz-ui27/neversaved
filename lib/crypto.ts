@@ -11,6 +11,8 @@
 // modul ini adalah kunci "AES-CTR" (extractable). Untuk operasi GCM, kunci yang
 // sama diimpor ulang sebagai AES-GCM dan di-cache di WeakMap.
 
+import { secureGetItem, secureRemoveItem, secureSetItem } from "./secure";
+
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const ITER = 310_000;
@@ -231,25 +233,51 @@ export function decryptCtr(
   return ctrXor(key, iv, offsetBytes, data, false);
 }
 
-// --- Cache kunci drive selama sesi (sessionStorage, hilang saat tab/app ditutup) ---
+// --- Cache kunci drive (sesi + penyimpanan aman Android) ---
+// Di web: sessionStorage, hilang saat tab ditutup.
+// Di APK: juga ditulis ke secure store Android (Keystore AES-GCM) sehingga
+// drive tidak perlu dibuka kuncinya lagi setiap kali aplikasi dibuka.
+// Tombol "Kunci" di Pengaturan atau keluar akun menghapus cache ini.
 
 const memKeys = new Map<string, CryptoKey>();
 
-function readCacheMap(): Record<string, string> {
+function parseMap(raw: string | null): Record<string, string> | null {
+  if (!raw) return null;
   try {
-    const raw = sessionStorage.getItem(KEY_CACHE);
-    if (!raw) return {};
     const j = JSON.parse(raw);
-    return j && typeof j === "object" ? j : {};
+    return j && typeof j === "object" ? j : null;
   } catch {
-    return {};
+    return null;
   }
 }
 
-function writeCacheMap(map: Record<string, string>): void {
+function readSessionMap(): Record<string, string> | null {
   try {
-    sessionStorage.setItem(KEY_CACHE, JSON.stringify(map));
+    return parseMap(sessionStorage.getItem(KEY_CACHE));
+  } catch {
+    return null;
+  }
+}
+
+function readCacheMap(): Record<string, string> {
+  const fromSession = readSessionMap();
+  if (fromSession && Object.keys(fromSession).length > 0) return fromSession;
+  const fromSecure = parseMap(secureGetItem(KEY_CACHE));
+  if (fromSecure) {
+    try {
+      sessionStorage.setItem(KEY_CACHE, JSON.stringify(fromSecure));
+    } catch {}
+    return fromSecure;
+  }
+  return fromSession ?? {};
+}
+
+function writeCacheMap(map: Record<string, string>): void {
+  const raw = JSON.stringify(map);
+  try {
+    sessionStorage.setItem(KEY_CACHE, raw);
   } catch {}
+  secureSetItem(KEY_CACHE, raw);
 }
 
 export async function cacheDriveKey(driveId: string, key: CryptoKey): Promise<void> {
@@ -288,4 +316,5 @@ export function clearAllDriveKeys(): void {
   try {
     sessionStorage.removeItem(KEY_CACHE);
   } catch {}
+  secureRemoveItem(KEY_CACHE);
 }

@@ -717,7 +717,7 @@ export default function SettingsView({
                 ? "Hanya tersedia untuk drive terenkripsi."
                 : drive.manifest.locked
                   ? "Drive sedang terkunci. Buka dengan kata sandi enkripsi atau kode pemulihan."
-                  : "Kunci drive hanya tersimpan selama sesi ini. Kunci sekarang untuk meminta kata sandi enkripsi lagi."
+                  : "Kunci drive tersimpan terenkripsi di perangkat (Android Keystore) agar tidak perlu memasukkan sandi tiap membuka APK. Tekan Kunci untuk menguncinya sekarang."
             }
             right={
               drive?.manifest.encrypted ? (

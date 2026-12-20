@@ -6,7 +6,13 @@ export const metadata: Metadata = {
   description: "Cloud storage pribadi berbasis channel Telegram.",
   robots: { index: false, follow: false },
   manifest: "/manifest.webmanifest",
-  icons: { icon: "/icon.svg", apple: "/icon.svg" },
+  icons: {
+    icon: [
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: "/apple-icon.png",
+  },
   appleWebApp: { capable: true, title: "Neversaved", statusBarStyle: "black-translucent" },
 };
 

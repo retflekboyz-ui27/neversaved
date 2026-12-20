@@ -50,8 +50,10 @@ Demo: <https://neversaved.vercel.app> · Repo web: <https://github.com/retflekbo
   - Kode pemulihan ditampilkan sekali saat drive dibuat; bisa dibuat ulang di
     Pengaturan → Keamanan → Buat ulang kode pemulihan (kode lama langsung tidak berlaku).
 - Drive yang terkunci menampilkan layar buka kunci; masukkan kata sandi enkripsi **atau** kode
-  pemulihan. Kunci drive hanya disimpan di `sessionStorage` selama sesi dan hilang saat keluar
-  atau menutup tab/aplikasi.
+  pemulihan. Di web, kunci drive disimpan di `sessionStorage` selama sesi dan hilang saat tab
+  ditutup. Di aplikasi Android, kunci drive disimpan terenkripsi lewat Android Keystore sehingga
+  tidak perlu dimasukkan ulang setiap kali APK dibuka; tekan **Kunci** di Pengaturan untuk
+  menguncinya kembali.
 - Drive lama (format `NSV1`) tetap bisa dibaca dan diunggah tanpa enkripsi; halaman Keamanan
   menjelaskan statusnya. Drive baru otomatis terenkripsi.
 
@@ -71,11 +73,16 @@ Demo: <https://neversaved.vercel.app> · Repo web: <https://github.com/retflekbo
 ## Sesi & keamanan
 - Setelah login, sesi aktif disimpan sementara di `sessionStorage` supaya **refresh halaman tidak
   perlu memasukkan kata sandi perangkat lagi** selama tab/browser masih terbuka.
-- Saat tab/browser ditutup, sesi sementara hilang; membuka ulang aplikasi akan meminta kata sandi
-  perangkat untuk membuka brankas terenkripsi.
+- **Di aplikasi Android (APK)**, sesi login dan kunci drive juga disimpan di penyimpanan aman
+  perangkat (`NeversavedNative.secureSet/secureGet/secureRemove` → SharedPreferences terenkripsi
+  AES-256-GCM dengan kunci Android Keystore). Jadi membuka ulang APK langsung masuk ke drive tanpa
+  diminta kata sandi perangkat maupun kata sandi enkripsi drive, sampai pengguna menekan
+  **Kunci** / **Keluar akun**.
+- Di browser web biasa, saat tab/browser ditutup sesi sementara hilang; membuka ulang aplikasi
+  akan meminta kata sandi perangkat untuk membuka brankas terenkripsi.
 - Menekan "Keluar akun" / "Keluar dan hapus data perangkat" menghapus sesi sementara, kunci drive
-  yang di-cache di sesi, brankas terenkripsi di `localStorage`, dan cache thumbnail di memori.
-  File di Telegram tidak terhapus.
+  yang di-cache (termasuk secure store Android), brankas terenkripsi di `localStorage`, dan cache
+  thumbnail di memori. File di Telegram tidak terhapus.
 - Lupa kata sandi enkripsi drive tidak menghilangkan data: buka kunci dengan kode pemulihan
   yang disimpan saat drive dibuat (atau kode pemulihan terbaru bila pernah dibuat ulang).
 - Enkripsi dilakukan di browser sebelum data dikirim; Telegram hanya menyimpan manifest, caption,
@@ -88,7 +95,9 @@ lewat GitHub Actions: web app ini diekspor statis (`npm run build:android`, outp
 `.next-export/`) lalu dibundel ke shell Capacitor Android. Workflow di repo Android mengambil
 repo ini dari branch `main`, jadi setiap push ke `main` di repo web bisa memicu build ulang
 (manual lewat Actions → Run workflow). Di aplikasi Android, `saveBlob()` memakai bridge native
-`NeversavedNative` untuk menyimpan unduhan ke `Download/Neversaved/`.
+`NeversavedNative` untuk menyimpan unduhan ke `Download/Neversaved/`, dan bridge yang sama
+menyediakan secure store Android Keystore untuk sesi login + kunci drive (tidak perlu sandi tiap
+membuka APK). Ikon launcher memakai gambar logo glass Neversaved yang disertakan di repo Android.
 
 ## Jalankan lokal
 ```

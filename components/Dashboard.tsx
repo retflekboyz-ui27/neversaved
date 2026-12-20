@@ -1181,7 +1181,11 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
             <button className="btn" type="submit" disabled={unlockBusy || !unlockPass.trim()}>
               {unlockBusy ? "Membuka..." : "Buka kunci"}
             </button>
-            <p className="hint">Kunci drive hanya disimpan selama sesi ini dan hilang saat keluar atau menutup aplikasi.</p>
+            <p className="hint">
+              Di aplikasi Android, sesi login dan kunci drive disimpan terenkripsi di perangkat (Android
+              Keystore), jadi membuka ulang APK tidak perlu memasukkan sandi lagi. Drive ini dikunci karena
+              kamu menekan Kunci, keluar akun, atau kunci perangkat tidak tersedia.
+            </p>
           </form>
         )}
 
