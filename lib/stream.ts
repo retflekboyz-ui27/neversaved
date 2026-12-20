@@ -4,6 +4,7 @@
 
 import { Drive, FileItem, streamFileRange } from "./drive";
 import { errMsg, guessMime } from "./format";
+import { bytesToBase64 } from "./base64";
 
 type StreamEntry = { drive: Drive; item: FileItem };
 
@@ -148,16 +149,6 @@ function installBridge() {
 
 /* ---------- bridge native Android (tanpa Service Worker) ---------- */
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  const STEP = 0x8000;
-  for (let i = 0; i < bytes.length; i += STEP) {
-    const sub = bytes.subarray(i, Math.min(bytes.length, i + STEP));
-    bin += String.fromCharCode.apply(null, Array.from(sub) as any);
-  }
-  return btoa(bin);
-}
-
 type NativeCtl = {
   token: string;
   gen: AsyncGenerator<Uint8Array, void, unknown>;
@@ -220,7 +211,11 @@ function installNativeHooks() {
     ctl.chain = ctl.chain.then(async () => {
       if (ctl.done || ctl.cancelled) return;
       try {
-        const r = await ctl.gen.next();
+        let r = await ctl.gen.next();
+        while (!r.done && (!r.value || !(r.value as Uint8Array).byteLength)) {
+          if (ctl.done || ctl.cancelled) return;
+          r = await ctl.gen.next();
+        }
         if (ctl.done || ctl.cancelled) return;
         if (r.done) {
           ctl.done = true;
@@ -231,7 +226,6 @@ function installNativeHooks() {
           return;
         }
         const bytes = r.value as Uint8Array;
-        if (!bytes || bytes.byteLength === 0) return;
         const ok = bridge.streamWrite(key, bytesToBase64(bytes));
         if (!ok) {
           ctl.cancelled = true;

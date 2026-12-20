@@ -5,6 +5,13 @@ import type { Drive } from "@/lib/drive";
 import { fmtBytes } from "@/lib/format";
 import type { Settings } from "@/lib/settings";
 import {
+  getNativePrivacyState,
+  setNativeAppLock,
+  setNativeScreenSecure,
+  setNativeThumbEncryption,
+  type NativePrivacyState,
+} from "@/lib/native";
+import {
   IconBack,
   IconBell,
   IconChevronRight,
@@ -269,7 +276,12 @@ export default function SettingsView({
   backRef,
 }: Props) {
   const [page, setPage] = useState<Page>("root");
+  const [privacy, setPrivacy] = useState<NativePrivacyState>(() => getNativePrivacyState());
   const back = () => setPage("root");
+
+  useEffect(() => {
+    if (page === "keamanan") setPrivacy(getNativePrivacyState());
+  }, [page]);
 
   if (backRef) {
     backRef.current = () => {
@@ -689,20 +701,61 @@ export default function SettingsView({
           <Row
             icon={<IconLock />}
             title="Kunci aplikasi"
-            desc="Hanya tersedia saat Neversaved dibungkus sebagai aplikasi Android."
-            right={<Toggle checked={false} disabled onChange={() => {}} label="Kunci aplikasi" />}
+            desc={
+              !privacy.available
+                ? "Hanya tersedia di aplikasi Android."
+                : privacy.appLock
+                  ? "Aktif — minta verifikasi perangkat saat membuka aplikasi."
+                  : privacy.deviceSecure
+                    ? "Minta verifikasi PIN, pola, atau sidik jari saat Neversaved dibuka."
+                    : "Atur PIN, pola, sidik jari, atau kunci layar perangkat dulu."
+            }
+            right={
+              <Toggle
+                checked={privacy.appLock}
+                disabled={!privacy.available || (!privacy.deviceSecure && !privacy.appLock)}
+                onChange={(v) => setPrivacy(setNativeAppLock(v))}
+                label="Kunci aplikasi"
+              />
+            }
           />
           <Row
             icon={<IconShield />}
             title="Blokir tangkapan layar"
-            desc="Tidak didukung oleh browser."
-            right={<Toggle checked={false} disabled onChange={() => {}} label="Blokir tangkapan layar" />}
+            desc={
+              !privacy.available
+                ? "Hanya tersedia di aplikasi Android."
+                : privacy.screenSecure
+                  ? "Aktif — screenshot dan rekaman layar diblokir."
+                  : "Cegah screenshot dan rekaman layar Neversaved."
+            }
+            right={
+              <Toggle
+                checked={privacy.screenSecure}
+                disabled={!privacy.available}
+                onChange={(v) => setPrivacy(setNativeScreenSecure(v))}
+                label="Blokir tangkapan layar"
+              />
+            }
           />
           <Row
             icon={<IconGallery />}
             title="Enkripsi thumbnail"
-            desc="Thumbnail hanya ada di memori dan tidak disimpan permanen."
-            right={<Toggle checked={false} disabled onChange={() => {}} label="Enkripsi thumbnail" />}
+            desc={
+              !privacy.available
+                ? "Hanya tersedia di aplikasi Android."
+                : privacy.thumbEncryption
+                  ? "Aktif — thumbnail disimpan terenkripsi AES-256-GCM di perangkat agar cepat dimuat ulang."
+                  : "Thumbnail hanya ada di memori dan tidak disimpan permanen."
+            }
+            right={
+              <Toggle
+                checked={privacy.thumbEncryption}
+                disabled={!privacy.available}
+                onChange={(v) => setPrivacy(setNativeThumbEncryption(v))}
+                label="Enkripsi thumbnail"
+              />
+            }
           />
         </Group>
         <Group label="Enkripsi">

@@ -1,5 +1,13 @@
 import { Drive, FileItem, fetchFileBlob } from "./drive";
 import { createStream, ensureServiceWorker } from "./stream";
+import {
+  hasNativeVideoThumb,
+  nativeThumbClear,
+  nativeThumbLoad,
+  nativeThumbRemove,
+  nativeThumbSave,
+  requestNativeVideoThumb,
+} from "./native";
 
 type Entry = { url: string; size: number };
 
@@ -15,7 +23,7 @@ export function setThumbLimit(bytes: number): void {
   limitBytes = Math.max(0, Math.floor(bytes) || 0);
 }
 
-function remember(cache: Map<string, Entry>, key: string, blob: Blob): string {
+function remember(cache: Map<string, Entry>, key: string, blob: Blob, persist = false): string {
   const hit = cache.get(key);
   if (hit) return hit.url;
   const url = URL.createObjectURL(blob);
@@ -24,6 +32,7 @@ function remember(cache: Map<string, Entry>, key: string, blob: Blob): string {
     total += e.size;
   });
   if (limitBytes <= 0 || total <= limitBytes) cache.set(key, { url, size: blob.size });
+  if (persist) void nativeThumbSave(key, blob);
   return url;
 }
 
@@ -33,7 +42,7 @@ export function cachedThumb(key: string): string | undefined {
 
 /** Simpan URL pratinjau ke cache thumbnail supaya tidak diunduh ulang. */
 export function cacheThumbBlob(key: string, blob: Blob): string {
-  return remember(imageCache, key, blob);
+  return remember(imageCache, key, blob, true);
 }
 
 export async function loadThumb(drive: Drive, item: FileItem, key: string): Promise<string> {
@@ -41,9 +50,12 @@ export async function loadThumb(drive: Drive, item: FileItem, key: string): Prom
   if (hit) return hit.url;
   let pending = imagePending.get(key);
   if (!pending) {
-    pending = fetchFileBlob(drive, item)
-      .then((blob) => remember(imageCache, key, blob))
-      .finally(() => imagePending.delete(key));
+    pending = (async () => {
+      const saved = await nativeThumbLoad(key);
+      if (saved) return remember(imageCache, key, saved, false);
+      const blob = await fetchFileBlob(drive, item);
+      return remember(imageCache, key, blob, true);
+    })().finally(() => imagePending.delete(key));
     imagePending.set(key, pending);
   }
   return pending;
@@ -54,20 +66,26 @@ export function cachedVideoThumb(key: string): string | undefined {
 }
 
 /** Ambil satu frame video sebagai thumbnail tanpa mengunduh seluruh file. */
-export function loadVideoThumb(drive: Drive, item: FileItem, key: string): Promise<string | null> {
+export async function loadVideoThumb(
+  drive: Drive,
+  item: FileItem,
+  key: string
+): Promise<string | null> {
   const hit = videoCache.get(key);
-  if (hit) return Promise.resolve(hit.url);
-  if (videoFailed.has(key)) return Promise.resolve(null);
+  if (hit) return hit.url;
   let pending = videoPending.get(key);
   if (!pending) {
-    pending = captureVideoThumb(drive, item)
-      .then((blob) => {
-        if (!blob) {
-          videoFailed.add(key);
-          return null;
-        }
-        return remember(videoCache, key, blob);
-      })
+    pending = (async () => {
+      const saved = await nativeThumbLoad(key);
+      if (saved) return remember(videoCache, key, saved, false);
+      if (videoFailed.has(key)) return null;
+      const blob = await captureVideoThumb(drive, item);
+      if (!blob) {
+        videoFailed.add(key);
+        return null;
+      }
+      return remember(videoCache, key, blob, true);
+    })()
       .catch(() => {
         videoFailed.add(key);
         return null;
@@ -96,6 +114,7 @@ export function dropThumb(key: string): void {
   imagePending.delete(key);
   videoPending.delete(key);
   videoFailed.delete(key);
+  nativeThumbRemove(key);
 }
 
 export function clearThumbs(): void {
@@ -111,6 +130,7 @@ export function clearThumbs(): void {
   imagePending.clear();
   videoPending.clear();
   videoFailed.clear();
+  nativeThumbClear();
 }
 
 export function thumbStats(): { count: number; bytes: number } {
@@ -260,16 +280,32 @@ async function captureVideoThumb(drive: Drive, item: FileItem): Promise<Blob | n
   if (typeof document === "undefined") return null;
   await acquireCapture();
   try {
-    const canStream = await ensureServiceWorker();
-    if (canStream) {
+    // Di APK: MediaMetadataRetriever native mengambil frame langsung dari
+    // stream Telegram lewat BridgeMediaDataSource (tanpa <video> WebView).
+    if (hasNativeVideoThumb() && item.size > 0) {
       const handle = createStream(drive, item);
       try {
-        return await captureFromUrl(handle.url);
+        const nativeBlob = await requestNativeVideoThumb(handle.token, item.size, item.name);
+        if (nativeBlob) return nativeBlob;
       } finally {
         handle.revoke();
       }
+      // Retriever native gagal: untuk file kecil coba unduh lalu ambil frame;
+      // file besar jangan memaksa unduh penuh.
+      if (item.size > 12 * 1024 * 1024) return null;
+    } else {
+      const canStream = await ensureServiceWorker();
+      if (canStream) {
+        const handle = createStream(drive, item);
+        try {
+          const streamBlob = await captureFromUrl(handle.url);
+          if (streamBlob) return streamBlob;
+        } finally {
+          handle.revoke();
+        }
+      }
     }
-    // Tanpa Service Worker, hanya video kecil yang dibuatkan thumbnail.
+    // Tanpa streaming, hanya video kecil yang dibuatkan thumbnail.
     if (item.size > 0 && item.size <= 12 * 1024 * 1024) {
       const blob = await fetchFileBlob(drive, item);
       const url = URL.createObjectURL(blob);

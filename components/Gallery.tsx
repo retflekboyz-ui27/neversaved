@@ -7,8 +7,14 @@ import {
   fetchFileBlob,
 } from "@/lib/drive";
 import { cacheThumbBlob, cachedThumb } from "@/lib/thumbs";
-import { errMsg, fileKind, fmtBytes, fmtDate } from "@/lib/format";
+import { errMsg, fileKind, fmtBytes, fmtDate, guessMime } from "@/lib/format";
 import { createStream, ensureServiceWorker } from "@/lib/stream";
+import {
+  closeNativeMedia,
+  hasNativePlayer,
+  onNativePlayerEvent,
+  playNativeMedia,
+} from "@/lib/native";
 import {
   IconBack,
   IconChevronLeft,
@@ -18,6 +24,7 @@ import {
   IconMusic,
   IconShare,
   IconTrash,
+  IconVideo,
 } from "./icons";
 
 export type GalleryEntry = {
@@ -41,12 +48,14 @@ type Props = {
 
 function Slide({
   entry,
+  active,
   streaming,
   resumePlayback,
   autoplayNext,
   onEnded,
 }: {
   entry: GalleryEntry;
+  active: boolean;
   streaming: boolean;
   resumePlayback: boolean;
   autoplayNext: boolean;
@@ -66,8 +75,13 @@ function Slide({
   const [forceBlob, setForceBlob] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const lastSaveRef = useRef(0);
+  const nativeSupported = streaming && hasNativePlayer() && (kind === "video" || kind === "audio");
+  const nativePlayable = active && nativeSupported;
+  const [nativeRun, setNativeRun] = useState(0);
+  const [nativePlaying, setNativePlaying] = useState(false);
 
   useEffect(() => {
+    if (nativePlayable) return;
     let dead = false;
     let objUrl: string | null = null;
     let revokeStream: (() => void) | null = null;
@@ -148,7 +162,65 @@ function Slide({
       }
       if (revokeStream) revokeStream();
     };
-  }, [key, kind, drive, item, forceBlob, attempt, streaming]);
+  }, [key, kind, drive, item, forceBlob, attempt, streaming, nativePlayable]);
+
+  useEffect(() => {
+    if (!nativePlayable || !drive) return;
+    let dead = false;
+    const handle = createStream(drive, item);
+    setNativePlaying(true);
+    setError("");
+    const off = onNativePlayerEvent((ev) => {
+      if (dead) return;
+      setNativePlaying(false);
+      if (resumePlayback) {
+        try {
+          if (ev.type === "ended" || !isFinite(ev.position) || ev.position <= 1) {
+            localStorage.removeItem(posKey);
+          } else if (!isFinite(ev.duration) || ev.position < ev.duration - 1) {
+            localStorage.setItem(posKey, String(ev.position));
+          }
+        } catch {}
+      }
+      if (ev.type === "ended") {
+        if (autoplayNext) onEnded?.();
+        return;
+      }
+      if (ev.type === "error") {
+        setError(ev.message || "Tidak dapat memutar file ini.");
+      }
+    });
+    let startAt = 0;
+    if (resumePlayback) {
+      try {
+        const saved = Number(localStorage.getItem(posKey));
+        if (isFinite(saved) && saved > 1) startAt = saved;
+      } catch {}
+    }
+    const ok = playNativeMedia({
+      token: handle.token,
+      size: item.size,
+      mime: guessMime(item.name, item.mime),
+      name: item.name,
+      startAtSec: startAt,
+    });
+    if (!ok) {
+      off();
+      handle.revoke();
+      setNativePlaying(false);
+      setError("Pemutar Android tidak dapat dimulai.");
+      return;
+    }
+    return () => {
+      dead = true;
+      off();
+      try {
+        closeNativeMedia();
+      } catch {}
+      handle.revoke();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, nativePlayable, nativeRun]);
 
   function applyResume(el: HTMLMediaElement) {
     if (!resumePlayback) return;
@@ -192,6 +264,10 @@ function Slide({
 
   function retry() {
     setError("");
+    if (nativeSupported) {
+      setNativeRun((r) => r + 1);
+      return;
+    }
     setForceBlob(false);
     setAttempt((a) => a + 1);
   }
@@ -214,6 +290,25 @@ function Slide({
         <button type="button" className="btn ghost gal-retry" onClick={retry}>
           Coba lagi
         </button>
+      </div>
+    );
+  }
+
+  if (nativeSupported) {
+    return (
+      <div className="gal-fallback">
+        <span className={`ficon ${kind}`}>{kind === "audio" ? <IconMusic /> : <IconVideo />}</span>
+        <b>{item.name}</b>
+        <p>
+          {nativePlaying
+            ? "Memutar di pemutar Android..."
+            : `${fmtBytes(item.size)} · ${fmtDate(item.at)}`}
+        </p>
+        {!nativePlaying && (
+          <button type="button" className="btn ghost gal-retry" onClick={() => setNativeRun((r) => r + 1)}>
+            Putar di pemutar Android
+          </button>
+        )}
       </div>
     );
   }
@@ -474,6 +569,7 @@ export default function Gallery({
                 <Slide
                   key={`${e.driveId}:${e.item.id}`}
                   entry={e}
+                  active={i === safeIndex}
                   streaming={streaming}
                   resumePlayback={resumePlayback}
                   autoplayNext={autoplayNext}

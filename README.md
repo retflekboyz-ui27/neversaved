@@ -23,12 +23,18 @@ Demo: <https://neversaved.vercel.app> · Repo web: <https://github.com/retflekbo
 - **Galeri**: tab Galeri menampilkan grid media dengan thumbnail foto dan video, lalu tap untuk membuka
   galeri layar penuh dengan geser/swipe atau tombol panah. Tap area kosong/tengah media untuk
   menyembunyikan atau menampilkan kembali bilah atas & bawah.
-- **Thumbnail video**: frame pertama diambil lewat streaming tanpa mengunduh seluruh file, lalu disimpan
-  sementara di memori (tidak permanen di HP). Di APK streaming memakai bridge native `NeversavedNative`
-  (Range request lewat `WebViewClient`), jadi thumbnail tetap muncul meski Service Worker tidak tersedia.
-- **Streaming video & audio**: diputar langsung lewat Service Worker (web) atau bridge native (APK)
-  dengan range request ke Telegram (tidak perlu mengunduh seluruh file lebih dulu). Jika streaming tidak
-  didukung, otomatis kembali ke mode unduh lalu putar.
+- **Thumbnail video**: frame diambil lewat streaming tanpa mengunduh seluruh file, lalu disimpan
+  sementara di memori (tidak permanen di HP). Di APK, thumbnail video dibuat dengan
+  **MediaMetadataRetriever native Android** yang membaca langsung dari stream lewat
+  `BridgeMediaDataSource` (bukan `<video>` WebView), dan bila opsi **Enkripsi thumbnail** aktif,
+  thumbnail disimpan sebagai cache terenkripsi permanen di penyimpanan internal aplikasi.
+- **Streaming video & audio**: di browser diputar lewat Service Worker dengan range request ke
+  Telegram. Di APK, video/audio diputar oleh **pemutar media native Android** (`MediaPlayer` +
+  `TextureView` + `MediaDataSource`) dengan kontrol native (putar/jeda, seek, posisi/waktu, tombol
+  kembali, tap untuk sembunyikan bilah) — tidak memakai elemen `<video>` WebView sehingga tetap
+  berfungsi meski WebView tidak mendukung codec/streaming. Tidak perlu mengunduh seluruh file lebih
+  dulu. Jika streaming tidak didukung (browser tanpa Service Worker/secure context), otomatis
+  kembali ke mode unduh lalu putar.
 - **Tombol Bagikan** di galeri: memakai Web Share API (`navigator.share` dengan file)
   supaya media bisa langsung dibagikan ke aplikasi/platform lain tanpa diunduh manual
 - **Pengaturan** bergaya aplikasi mobile: Akun, Cadangan, Penyimpanan, Penampilan, Pemutaran,
@@ -100,10 +106,18 @@ Workflow di repo Android mengambil repo ini dari branch `main`, jadi setiap push
 web bisa memicu build ulang (manual lewat Actions → Run workflow). Di aplikasi Android, `saveBlob()`
 memakai bridge native `NeversavedNative` untuk menyimpan unduhan ke `Download/Neversaved/`, dan
 bridge yang sama menyediakan secure store Android Keystore untuk sesi login + kunci drive (tidak
-perlu sandi tiap membuka APK). APK juga memakai bridge streaming native untuk memutar video/audio
-dan membuat thumbnail tanpa Service Worker, serta meneruskan gesture Back Android ke riwayat
-navigasi tab/halaman (galeri, detail, dialog, subhalaman Pengaturan) sebelum keluar aplikasi. Ikon
-launcher memakai gambar logo glass Neversaved yang disertakan di repo Android.
+perlu sandi tiap membuka APK). APK memakai **pemutar media native** (MediaPlayer + TextureView +
+MediaDataSource) untuk video/audio, **MediaMetadataRetriever** native untuk thumbnail video, serta
+meneruskan gesture Back Android ke riwayat navigasi tab/halaman (galeri, detail, dialog, subhalaman
+Pengaturan) sebelum keluar aplikasi. Di **Pengaturan → Keamanan → Privasi**, APK menyediakan tiga
+opsi native yang benar-benar aktif: **Kunci aplikasi** (verifikasi PIN/pola/sidik jari perangkat via
+KeyguardManager saat membuka atau kembali dari latar belakang), **Blokir tangkapan layar**
+(`FLAG_SECURE`), dan **Enkripsi thumbnail** (cache thumbnail permanen di penyimpanan internal
+aplikasi, dienkripsi AES-256-GCM dengan kunci Android Keystore). Di browser web ketiga opsi itu
+tetap nonaktif karena memang hanya tersedia di APK. Ikon launcher memakai gambar logo glass
+Neversaved yang disertakan di repo Android. Catatan jujur: APK ini masih berupa shell Capacitor
+(WebView) dengan modul native untuk pemutar media, thumbnail, privasi, unduhan, dan secure store —
+belum merupakan aplikasi native penuh yang menulis ulang seluruh UI dan klien Telegram ke Java/Kotlin.
 
 ## Jalankan lokal
 ```
@@ -134,7 +148,9 @@ ini belum pernah dikompilasi penuh. Hidupkan lagi setelah build pertama bersih.
 - Streaming video/audio dan Web Share membutuhkan secure context (localhost atau HTTPS).
   Jika dibuka lewat HTTP biasa (mis. IP LAN), video/audio akan diunduh dulu lalu diputar, dan
   tombol Bagikan akan mengunduh file untuk dibagikan manual.
-- Tidak ada salinan file yang disimpan permanen di perangkat. Thumbnail gambar/video hanya disimpan di
-  memori sesi browser dan bisa dihapus kapan saja lewat Pengaturan → Penyimpanan. Menekan "Keluar dan
-  hapus data perangkat" akan menghapus sesi, kredensial, dan cache thumbnail.
+- Tidak ada salinan file yang disimpan permanen di perangkat. Thumbnail gambar/video di browser hanya
+  disimpan di memori sesi dan bisa dihapus kapan saja lewat Pengaturan → Penyimpanan. Di APK, cache
+  thumbnail baru ditulis permanen ke penyimpanan internal aplikasi bila opsi **Enkripsi thumbnail**
+  diaktifkan (terenkripsi AES-256-GCM dengan kunci Android Keystore), dan dihapus saat opsi
+  dimatikan, cache dibersihkan, atau "Keluar dan hapus data perangkat" ditekan.
 - Manifest folder muat di satu pesan Telegram (sekitar 4000 karakter).
