@@ -21,12 +21,14 @@ Demo: <https://neversaved.vercel.app> · Repo web: <https://github.com/retflekbo
     (tidak dikompresi/dikonversi jadi foto) supaya byte dan nama file tetap utuh
 - Tampilan file bisa dipilih **Grid** atau **Daftar** (diingat di browser)
 - **Galeri**: tab Galeri menampilkan grid media dengan thumbnail foto dan video, lalu tap untuk membuka
-  galeri layar penuh dengan geser/swipe atau tombol panah
+  galeri layar penuh dengan geser/swipe atau tombol panah. Tap area kosong/tengah media untuk
+  menyembunyikan atau menampilkan kembali bilah atas & bawah.
 - **Thumbnail video**: frame pertama diambil lewat streaming tanpa mengunduh seluruh file, lalu disimpan
-  sementara di memori (tidak permanen di HP)
-- **Streaming video & audio**: diputar langsung lewat Service Worker + range request ke Telegram
-  (tidak perlu mengunduh seluruh file lebih dulu). Jika streaming tidak didukung browser,
-  otomatis kembali ke mode unduh lalu putar
+  sementara di memori (tidak permanen di HP). Di APK streaming memakai bridge native `NeversavedNative`
+  (Range request lewat `WebViewClient`), jadi thumbnail tetap muncul meski Service Worker tidak tersedia.
+- **Streaming video & audio**: diputar langsung lewat Service Worker (web) atau bridge native (APK)
+  dengan range request ke Telegram (tidak perlu mengunduh seluruh file lebih dulu). Jika streaming tidak
+  didukung, otomatis kembali ke mode unduh lalu putar.
 - **Tombol Bagikan** di galeri: memakai Web Share API (`navigator.share` dengan file)
   supaya media bisa langsung dibagikan ke aplikasi/platform lain tanpa diunduh manual
 - **Pengaturan** bergaya aplikasi mobile: Akun, Cadangan, Penyimpanan, Penampilan, Pemutaran,
@@ -98,8 +100,10 @@ Workflow di repo Android mengambil repo ini dari branch `main`, jadi setiap push
 web bisa memicu build ulang (manual lewat Actions → Run workflow). Di aplikasi Android, `saveBlob()`
 memakai bridge native `NeversavedNative` untuk menyimpan unduhan ke `Download/Neversaved/`, dan
 bridge yang sama menyediakan secure store Android Keystore untuk sesi login + kunci drive (tidak
-perlu sandi tiap membuka APK). Ikon launcher memakai gambar logo glass Neversaved yang disertakan di
-repo Android.
+perlu sandi tiap membuka APK). APK juga memakai bridge streaming native untuk memutar video/audio
+dan membuat thumbnail tanpa Service Worker, serta meneruskan gesture Back Android ke riwayat
+navigasi tab/halaman (galeri, detail, dialog, subhalaman Pengaturan) sebelum keluar aplikasi. Ikon
+launcher memakai gambar logo glass Neversaved yang disertakan di repo Android.
 
 ## Jalankan lokal
 ```

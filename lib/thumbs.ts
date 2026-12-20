@@ -200,21 +200,29 @@ async function drawFrame(video: HTMLVideoElement): Promise<Blob | null> {
 async function captureFromUrl(url: string): Promise<Blob | null> {
   const video = document.createElement("video");
   video.muted = true;
+  video.defaultMuted = true;
   video.playsInline = true;
-  video.preload = "metadata";
+  video.preload = "auto";
   video.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none";
   document.body.appendChild(video);
   try {
-    const meta = waitFor(video, "loadedmetadata", 12000);
+    const meta = waitFor(video, "loadedmetadata", 15000);
     video.src = url;
     video.load();
-    await meta;
-    const duration = Number.isFinite(video.duration) ? video.duration : 0;
-    const target = duration > 0.2 ? Math.min(Math.max(0.1, duration * 0.1), Math.max(0.1, duration - 0.1)) : 0.1;
+    let playing: Promise<unknown> = Promise.resolve();
     try {
-      await Promise.race([video.play(), new Promise<void>((resolve) => setTimeout(resolve, 2500))]);
+      playing = Promise.resolve(video.play()).catch(() => {});
+    } catch {}
+    await meta;
+    try {
+      await Promise.race([playing, new Promise<void>((resolve) => setTimeout(resolve, 2500))]);
+    } catch {}
+    try {
       video.pause();
     } catch {}
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    const target =
+      duration > 0.2 ? Math.min(Math.max(0.1, duration * 0.1), Math.max(0.1, duration - 0.1)) : 0.1;
     const seeked = waitFor(video, "seeked", 8000).catch(() => {});
     try {
       video.currentTime = target;
@@ -234,6 +242,8 @@ async function captureFromUrl(url: string): Promise<Blob | null> {
         }),
         new Promise<void>((resolve) => setTimeout(resolve, 1500)),
       ]);
+    } else {
+      await new Promise<void>((resolve) => setTimeout(resolve, 120));
     }
     return await drawFrame(video);
   } finally {

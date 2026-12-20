@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { MouseEvent } from "react";
 import {
   Drive,
   FileItem,
@@ -334,9 +335,16 @@ export default function Gallery({
   const fromScrollRef = useRef(false);
   const scrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastWidthRef = useRef(0);
+  const [chrome, setChrome] = useState(true);
 
   const safeIndex = Math.max(0, Math.min(entries.length - 1, index));
   const entry = entries[safeIndex];
+
+  function onStageTap(e: MouseEvent<HTMLDivElement>) {
+    const t = e.target as HTMLElement | null;
+    if (t && t.closest("button, a, input, audio")) return;
+    setChrome((v) => !v);
+  }
 
   useEffect(() => {
     return () => {
@@ -439,7 +447,12 @@ export default function Gallery({
   if (!entry) return null;
 
   return (
-    <div className="gallery" role="dialog" aria-modal="true" aria-label={`Galeri ${entry.item.name}`}>
+    <div
+      className={`gallery${chrome ? "" : " chrome-hidden"}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Galeri ${entry.item.name}`}
+    >
       <header className="gal-top">
         <button type="button" className="gal-ico" aria-label="Tutup galeri" onClick={onClose}>
           <IconBack />
@@ -453,7 +466,7 @@ export default function Gallery({
         <div className="gal-ico-spacer" aria-hidden="true" />
       </header>
 
-      <div className="gal-stage">
+      <div className="gal-stage" onClick={onStageTap}>
         <div className="gal-track" ref={trackRef} onScroll={handleScroll}>
           {entries.map((e, i) => (
             <div className="gal-slide" key={`${e.driveId}:${e.item.id}`}>

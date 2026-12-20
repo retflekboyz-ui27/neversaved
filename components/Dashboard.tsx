@@ -80,6 +80,13 @@ type GalleryState = {
   entries: GalleryEntry[];
   index: number;
 };
+type NavSnapshot = {
+  view: View;
+  folder: string | null;
+  filter: FileFilter;
+  detailId: string | null;
+  gallery: GalleryState | null;
+};
 type FileFilter = "all" | "archive" | "trash";
 type DriveDialog = {
   kind: "drive" | "folder";
@@ -239,6 +246,9 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
   const versionTarget = useRef<FileItem | null>(null);
   const controls = useRef<Map<string, CtlEntry>>(new Map());
   const sharePreparedRef = useRef<{ key: string; blob: Blob } | null>(null);
+  const navStack = useRef<NavSnapshot[]>([]);
+  const settingsBackRef = useRef<(() => boolean) | null>(null);
+  const backRef = useRef<() => boolean>(() => false);
 
   const drive: Drive | undefined = drives[idx];
   const driveId = drive?.manifest.driveId;
@@ -314,12 +324,42 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
     };
   }, []);
 
+  function navSnapshot(): NavSnapshot {
+    return { view, folder, filter, detailId: detail?.id ?? null, gallery };
+  }
+
+  function pushNav() {
+    navStack.current.push(navSnapshot());
+    if (navStack.current.length > 60) navStack.current.shift();
+  }
+
+  function restoreNav(s: NavSnapshot) {
+    sharePreparedRef.current = null;
+    setError("");
+    setView(s.view);
+    setFolder(s.folder);
+    setFilter(s.filter);
+    setDetail(s.detailId ? files.find((f) => f.id === s.detailId) ?? null : null);
+    setGallery(s.gallery);
+  }
+
   function go(v: View) {
+    const nextFolder = v === "home" ? null : folder;
+    const nextFilter = v === "files" ? "all" : filter;
+    if (v !== view || nextFolder !== folder || nextFilter !== filter || detail) pushNav();
     setError("");
     if (v === "home") setFolder(null);
     if (v === "files") setFilter("all");
     setDetail(null);
     setView(v);
+  }
+
+  function openFolder(id: string | null) {
+    if (id === folder) return;
+    pushNav();
+    setError("");
+    setDetail(null);
+    setFolder(id);
   }
 
   async function submitUnlock(e: FormEvent) {
@@ -352,6 +392,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
     setFiles([]);
     setDetail(null);
     gallery && setGallery(null);
+    navStack.current = [];
     setUnlockPass("");
     setUnlockErr("");
     setError("");
@@ -744,6 +785,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
       list.findIndex((x) => x.id === f.id)
     );
     sharePreparedRef.current = null;
+    pushNav();
     setError("");
     setGallery({
       entries: list.map((x) => ({ item: x, drive, driveId: drive.manifest.driveId })),
@@ -753,7 +795,11 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
 
   function closeGallery() {
     sharePreparedRef.current = null;
-    setGallery(null);
+    if (navStack.current.length) {
+      restoreNav(navStack.current.pop()!);
+    } else {
+      setGallery(null);
+    }
   }
 
   function onGalleryIndex(i: number) {
@@ -1076,6 +1122,53 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
     onLogout();
   }
 
+  function handleBack(): boolean {
+    if (dlg) {
+      if (!dlgBusy) setDlg(null);
+      return true;
+    }
+    if (recovery) {
+      setRecovery(null);
+      return true;
+    }
+    if (view === "settings" && settingsBackRef.current?.()) return true;
+    if (gallery) {
+      closeGallery();
+      return true;
+    }
+    if (detail) {
+      setDetail(null);
+      return true;
+    }
+    if (navStack.current.length) {
+      restoreNav(navStack.current.pop()!);
+      return true;
+    }
+    return false;
+  }
+
+  backRef.current = handleBack;
+
+  useEffect(() => {
+    const w = window as any;
+    w.__nsHandleBack = () => {
+      try {
+        return !!backRef.current();
+      } catch {
+        return false;
+      }
+    };
+    return () => {
+      if (w.__nsHandleBack) {
+        try {
+          delete w.__nsHandleBack;
+        } catch {
+          w.__nsHandleBack = undefined;
+        }
+      }
+    };
+  }, []);
+
   const active = transfers.find((t) => t.state === "run" || t.state === "paused");
   const thumbKeyOf = (f: FileItem) => `${drive?.manifest.driveId ?? ""}:${f.id}`;
   const fileColsStyle = { "--fcols": settings.fileCols } as CSSProperties;
@@ -1312,7 +1405,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                   {crumbs.map((c, i) => (
                     <span key={c.id ?? "root"}>
                       {i > 0 && " / "}
-                      <button onClick={() => setFolder(c.id)}>{c.name}</button>
+                      <button onClick={() => openFolder(c.id)}>{c.name}</button>
                     </span>
                   ))}
                   {folder && (
@@ -1374,7 +1467,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                       const size = inFiles.reduce((a, x) => a + x.size, 0);
                       const subs = folders.filter((x) => x.parent === f.id).length;
                       return (
-                        <button key={f.id} className={`folder v${i % 4}`} onClick={() => setFolder(f.id)}>
+                        <button key={f.id} className={`folder v${i % 4}`} onClick={() => openFolder(f.id)}>
                           <div className="head">
                             <i />
                             <i />
@@ -1672,6 +1765,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
             }}
             onLockDrive={lockDrive}
             onNewRecovery={() => void makeNewRecovery()}
+            backRef={settingsBackRef}
           />
         )}
       </main>

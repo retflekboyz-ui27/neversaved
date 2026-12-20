@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import type { Drive } from "@/lib/drive";
 import { fmtBytes } from "@/lib/format";
@@ -83,6 +83,7 @@ type Props = {
   onOpenArchive: () => void;
   onLockDrive: () => void;
   onNewRecovery: () => void;
+  backRef?: { current: (() => boolean) | null };
 };
 
 function Toggle({
@@ -265,9 +266,24 @@ export default function SettingsView({
   onOpenArchive,
   onLockDrive,
   onNewRecovery,
+  backRef,
 }: Props) {
   const [page, setPage] = useState<Page>("root");
   const back = () => setPage("root");
+
+  if (backRef) {
+    backRef.current = () => {
+      if (page === "root") return false;
+      if (page === "transfer") setPage("lanjutan");
+      else setPage("root");
+      return true;
+    };
+  }
+  useEffect(() => {
+    return () => {
+      if (backRef) backRef.current = null;
+    };
+  }, [backRef]);
 
   if (page === "root") {
     return (
