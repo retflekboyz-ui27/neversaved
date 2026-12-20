@@ -79,6 +79,10 @@ type Props = {
   onRequestNotifications: () => void;
   onPauseTransfer: (id: string) => void;
   onResumeTransfer: (id: string) => void;
+  onOpenTrash: () => void;
+  onOpenArchive: () => void;
+  onLockDrive: () => void;
+  onNewRecovery: () => void;
 };
 
 function Toggle({
@@ -257,6 +261,10 @@ export default function SettingsView({
   onRequestNotifications,
   onPauseTransfer,
   onResumeTransfer,
+  onOpenTrash,
+  onOpenArchive,
+  onLockDrive,
+  onNewRecovery,
 }: Props) {
   const [page, setPage] = useState<Page>("root");
   const back = () => setPage("root");
@@ -562,15 +570,23 @@ export default function SettingsView({
           />
           <Row
             icon={<IconFile />}
-            title="Pintasan ke Tersembunyi"
-            desc="Belum tersedia — tempat sampah ada di Tahap 5."
-            right={<Toggle checked={false} disabled onChange={() => {}} label="Pintasan ke Tersembunyi" />}
+            title="Tempat sampah"
+            desc="File yang dipindah ke sampah tetap tersimpan sampai dihapus permanen."
+            right={
+              <button type="button" className="set-pill" onClick={onOpenTrash}>
+                Buka
+              </button>
+            }
           />
           <Row
             icon={<IconFile />}
-            title="Pintasan ke Arsip"
-            desc="Belum tersedia — arsip ada di Tahap 5."
-            right={<Toggle checked={false} disabled onChange={() => {}} label="Pintasan ke Arsip" />}
+            title="Arsip"
+            desc="Sembunyikan file yang jarang dipakai tanpa menghapusnya."
+            right={
+              <button type="button" className="set-pill" onClick={onOpenArchive}>
+                Buka
+              </button>
+            }
           />
         </Group>
       </div>
@@ -677,14 +693,56 @@ export default function SettingsView({
           <Row
             icon={<IconLock />}
             title="Enkripsi unggahan"
-            desc="Belum tersedia (Tahap 4). File saat ini tersimpan apa adanya di channel Telegram privat."
-            right={<Toggle checked={false} disabled onChange={() => {}} label="Enkripsi unggahan" />}
+            desc={
+              !drive
+                ? "Belum ada drive."
+                : drive.manifest.encrypted
+                  ? "Aktif — nama file, metadata, dan isi file dienkripsi AES-256 sebelum dikirim ke channel Telegram privat."
+                  : "Drive ini dibuat sebelum Tahap 4 sehingga belum terenkripsi. Buat drive baru untuk mendapatkan enkripsi penuh."
+            }
+            right={
+              <Toggle
+                checked={!!drive?.manifest.encrypted}
+                disabled
+                onChange={() => {}}
+                label="Enkripsi unggahan"
+              />
+            }
+          />
+          <Row
+            icon={<IconShield />}
+            title="Kunci enkripsi"
+            desc={
+              !drive?.manifest.encrypted
+                ? "Hanya tersedia untuk drive terenkripsi."
+                : drive.manifest.locked
+                  ? "Drive sedang terkunci. Buka dengan kata sandi enkripsi atau kode pemulihan."
+                  : "Kunci drive hanya tersimpan selama sesi ini. Kunci sekarang untuk meminta kata sandi enkripsi lagi."
+            }
+            right={
+              drive?.manifest.encrypted ? (
+                <button type="button" className="set-pill" onClick={onLockDrive}>
+                  Kunci
+                </button>
+              ) : undefined
+            }
           />
           <Row
             icon={<IconRefresh />}
-            title="Pulihkan kunci enkripsi"
-            desc="Belum tersedia karena enkripsi file belum diaktifkan."
-            disabled
+            title="Buat ulang kode pemulihan"
+            desc={
+              drive?.manifest.encrypted
+                ? "Buat kode pemulihan baru untuk membuka drive jika lupa kata sandi enkripsi. Kode lama tidak berlaku lagi."
+                : "Hanya tersedia untuk drive terenkripsi."
+            }
+            chevron
+            disabled={!drive?.manifest.encrypted}
+            onClick={onNewRecovery}
+          />
+          <Row
+            icon={<IconInfo />}
+            title="Cara kerja enkripsi"
+            desc="Metadata (nama drive, folder, nama file, status) dienkripsi AES-256-GCM. Isi file dienkripsi AES-256-CTR per potongan sehingga streaming tetap bisa dilakukan. Kunci utama dibungkus PBKDF2-SHA256 dengan kata sandi enkripsi dan kode pemulihan; Telegram hanya menyimpan data terenkripsi."
           />
         </Group>
         <Group label="Data perangkat">
@@ -879,7 +937,10 @@ export default function SettingsView({
         <Row icon={<IconSettings />} title="Muat ulang aplikasi" desc="Ambil pembaruan terbaru dari server." chevron onClick={() => location.reload()} />
         <Row icon={<IconGallery />} title="Bersihkan cache tampilan" desc="Hapus thumbnail dari memori tanpa menghapus file." chevron onClick={onClearThumbs} />
       </Group>
-      <p className="set-note">Tahap 3: unggah, unduh, folder, streaming, berbagi, dan galeri. Enkripsi file (Tahap 4) belum tersedia.</p>
+      <p className="set-note">
+        Tahap 4 &amp; 5: enkripsi metadata dan isi file, kode pemulihan, tempat sampah, arsip, dan riwayat versi
+        file. Drive lama yang dibuat sebelum Tahap 4 tetap bisa dibaca tanpa enkripsi.
+      </p>
     </div>
   );
 }

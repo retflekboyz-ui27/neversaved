@@ -23,6 +23,7 @@ import {
   logOut,
 } from "@/lib/tg";
 import { clearThumbs } from "@/lib/thumbs";
+import { clearAllDriveKeys } from "@/lib/crypto";
 
 type Phase = "boot" | "setup" | "unlock" | "login" | "ready";
 type Cred = { apiId: number; apiHash: string; pass: string };
@@ -131,6 +132,7 @@ export default function App() {
   async function logout() {
     const sessionEnd = logOut();
     clearSessionCache();
+    clearAllDriveKeys();
     clearThumbs();
     wipeVault();
     setCred(null);
@@ -141,6 +143,7 @@ export default function App() {
 
   function forget() {
     clearSessionCache();
+    clearAllDriveKeys();
     wipeVault();
     dropClient();
     clearThumbs();

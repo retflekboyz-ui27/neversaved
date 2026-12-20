@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:android": "NEXT_EXPORT=1 NEXT_DIST_DIR=.next-export next build",
     "start": "next start"
   },
   "dependencies": {

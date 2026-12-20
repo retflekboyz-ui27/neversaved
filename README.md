@@ -1,10 +1,10 @@
-# Neversaved by Nevercry (Tahap 1, 2, dan 3, versi web)
+# Neversaved by Nevercry (Tahap 1–5, versi web)
 
 Cloud storage pribadi yang memakai channel Telegram privat sebagai penyimpanan.
 Seluruh aplikasi berjalan di browser (Next.js, tanpa backend sendiri). Browser berbicara
 langsung ke Telegram lewat MTProto (GramJS, WebSocket). Jadi cocok untuk Vercel.
 
-Demo: <https://neversaved.vercel.app> · Repo: <https://github.com/retflekboyz-ui27/neversaved>
+Demo: <https://neversaved.vercel.app> · Repo web: <https://github.com/retflekboyz-ui27/neversaved> · Aplikasi Android: <https://github.com/retflekboyz-ui27/neversaved-android>
 
 ## Sudah ada
 - Setup API ID / API Hash (disimpan terenkripsi AES-256-GCM di browser, tidak di log, tidak ke server pihak ketiga)
@@ -37,18 +37,58 @@ Demo: <https://neversaved.vercel.app> · Repo: <https://github.com/retflekboyz-u
 - Thumbnail gambar dan video dimuat malas (lazy) dan dibatasi ukuran cache-nya di Pengaturan
 - Cadangkan file atau folder (struktur folder dipertahankan bila diinginkan)
 
+### Tahap 4 — Enkripsi file & metadata + kode pemulihan
+- Setiap **drive baru** dibuat terenkripsi penuh:
+  - Kunci utama acak 256-bit per drive.
+  - **Metadata** (nama drive, daftar folder, nama file, MIME, status sampah/arsip) dienkripsi
+    **AES-256-GCM**; caption Telegram berisi `NSV2 {iv, ct}` dan manifest `NSV2-MANIFEST ...`.
+  - **Isi file** dienkripsi **AES-256-CTR** per potongan dengan counter acak 16 byte per part
+    (`civ` di metadata). Karena CTR mendukung random access, streaming video/audio dan Range
+    request tetap bisa mendekripsi sebagian file tanpa mengunduh semuanya.
+  - Kunci utama dibungkus (wrap) dengan kunci turunan **PBKDF2-SHA256** (310.000 iterasi) dari
+    **kata sandi enkripsi** dan dari **kode pemulihan** (`NS-XXXX-XXXX-XXXX-XXXX-XXXX`).
+  - Kode pemulihan ditampilkan sekali saat drive dibuat; bisa dibuat ulang di
+    Pengaturan → Keamanan → Buat ulang kode pemulihan (kode lama langsung tidak berlaku).
+- Drive yang terkunci menampilkan layar buka kunci; masukkan kata sandi enkripsi **atau** kode
+  pemulihan. Kunci drive hanya disimpan di `sessionStorage` selama sesi dan hilang saat keluar
+  atau menutup tab/aplikasi.
+- Drive lama (format `NSV1`) tetap bisa dibaca dan diunggah tanpa enkripsi; halaman Keamanan
+  menjelaskan statusnya. Drive baru otomatis terenkripsi.
+
+### Tahap 5 — Tempat sampah, arsip, dan versi
+- **Tempat sampah**: tombol sampah pada file memindahkannya ke sampah (bisa dipulihkan).
+  Filter **Semua / Arsip / Sampah** ada di halaman File. Hapus permanen hanya dari detail file
+  di sampah atau dari galeri.
+- **Arsip**: arsipkan file agar tersembunyi dari daftar utama dan Beranda tanpa menghapusnya;
+  buka lewat filter Arsip atau dari detail file.
+- **Versi file**: dari detail file, pilih **Unggah versi baru**. Versi lama tetap tersimpan
+  sebagai pesan terpisah dengan id file yang sama dan nomor versi `v`; riwayat versi beserta
+  tanggal dan ukurannya bisa diunduh dari detail file. Menghapus file permanen menghapus semua
+  versinya.
+- Status sampah/arsip disimpan di metadata terenkripsi tiap part (caption diedit), sehingga
+  tetap konsisten di semua perangkat.
+
 ## Sesi & keamanan
 - Setelah login, sesi aktif disimpan sementara di `sessionStorage` supaya **refresh halaman tidak
   perlu memasukkan kata sandi perangkat lagi** selama tab/browser masih terbuka.
 - Saat tab/browser ditutup, sesi sementara hilang; membuka ulang aplikasi akan meminta kata sandi
   perangkat untuk membuka brankas terenkripsi.
-- Menekan "Keluar akun" / "Keluar dan hapus data perangkat" menghapus sesi sementara, brankas
-  terenkripsi di `localStorage`, dan cache thumbnail di memori. File di Telegram tidak terhapus.
+- Menekan "Keluar akun" / "Keluar dan hapus data perangkat" menghapus sesi sementara, kunci drive
+  yang di-cache di sesi, brankas terenkripsi di `localStorage`, dan cache thumbnail di memori.
+  File di Telegram tidak terhapus.
+- Lupa kata sandi enkripsi drive tidak menghilangkan data: buka kunci dengan kode pemulihan
+  yang disimpan saat drive dibuat (atau kode pemulihan terbaru bila pernah dibuat ulang).
+- Enkripsi dilakukan di browser sebelum data dikirim; Telegram hanya menyimpan manifest, caption,
+  dan isi file dalam bentuk terenkripsi. Kata sandi enkripsi dan kode pemulihan tidak pernah
+  dikirim ke Telegram.
 
-## Belum ada (sesuai roadmap)
-- Tahap 4: enkripsi file dan metadata, recovery passphrase. Untuk sekarang file dan metadata
-  tersimpan apa adanya di channel Telegram privat; halaman Keamanan menyebutkan hal ini.
-- Tahap 5: tempat sampah, arsip, versi
+## Aplikasi Android (APK)
+Repo terpisah: <https://github.com/retflekboyz-ui27/neversaved-android>. APK dibangun otomatis
+lewat GitHub Actions: web app ini diekspor statis (`npm run build:android`, output
+`.next-export/`) lalu dibundel ke shell Capacitor Android. Workflow di repo Android mengambil
+repo ini dari branch `main`, jadi setiap push ke `main` di repo web bisa memicu build ulang
+(manual lewat Actions → Run workflow). Di aplikasi Android, `saveBlob()` memakai bridge native
+`NeversavedNative` untuk menyimpan unduhan ke `Download/Neversaved/`.
 
 ## Jalankan lokal
 ```
@@ -68,8 +108,13 @@ ini belum pernah dikompilasi penuh. Hidupkan lagi setelah build pertama bersih.
 ## Batas yang perlu diketahui
 - Bot API dibatasi 50 MB, jadi proyek ini memakai akun pengguna (MTProto). Batas per file sekitar 2 GB (4 GB Premium).
 - File besar diunggah per potongan (maks. 190 MB) supaya tidak melebihi memori browser saat unggah.
-  Saat diunduh/dipratinjau, seluruh bagian digabung ke memori browser, jadi ukuran sangat besar
+  Data dibaca dan dienkripsi per 512 KB sehingga unggahan tidak memuat satu part penuh ke RAM.
+  Saat diunduh/dipratinjau, seluruh bagian tetap digabung ke memori browser, jadi ukuran sangat besar
   bergantung pada RAM perangkat.
+- Enkripsi isi file memakai AES-256-CTR (tanpa tag autentikasi per part) untuk memungkinkan
+  streaming/random access; integritas metadata dilindungi AES-GCM. Jangan mengandalkan aplikasi ini
+  sebagai satu-satunya tempat menyimpan data yang tidak boleh hilang — simpan kode pemulihan dan
+  cadangan penting.
 - Jeda/lanjut transfer berlaku selama sesi browser masih terbuka (memuat ulang halaman menghentikan transfer).
 - Streaming video/audio dan Web Share membutuhkan secure context (localhost atau HTTPS).
   Jika dibuka lewat HTTP biasa (mis. IP LAN), video/audio akan diunduh dulu lalu diputar, dan

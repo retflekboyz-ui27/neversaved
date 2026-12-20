@@ -4,15 +4,20 @@ import type { CSSProperties, FormEvent } from "react";
 import {
   Drive,
   FileItem,
+  FileVersion,
   createDrive,
   deleteFile,
   fetchFileBlob,
   listDrives,
   listFiles,
+  regenerateRecovery,
   saveBlob,
   saveManifest,
+  setFileState,
+  unlockDrive,
   uploadFile,
 } from "@/lib/drive";
+import { clearCachedDriveKey } from "@/lib/crypto";
 import {
   cachedThumb,
   cachedVideoThumb,
@@ -38,6 +43,7 @@ import {
   IconGrid,
   IconHome,
   IconImage,
+  IconInfo,
   IconList,
   IconMusic,
   IconPause,
@@ -73,6 +79,13 @@ type CtlEntry = {
 type GalleryState = {
   entries: GalleryEntry[];
   index: number;
+};
+type FileFilter = "all" | "archive" | "trash";
+type DriveDialog = {
+  kind: "drive" | "folder";
+  value: string;
+  pass?: string;
+  pass2?: string;
 };
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -198,8 +211,17 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [transfers, setTransfers] = useState<Transfer[]>([]);
-  const [dlg, setDlg] = useState<null | { kind: "drive" | "folder"; value: string }>(null);
+  const [dlg, setDlg] = useState<DriveDialog | null>(null);
   const [dlgBusy, setDlgBusy] = useState(false);
+  const [dlgErr, setDlgErr] = useState("");
+  const [recovery, setRecovery] = useState<{ name: string; code: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [unlockPass, setUnlockPass] = useState("");
+  const [unlockErr, setUnlockErr] = useState("");
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockTick, setUnlockTick] = useState(0);
+  const [filter, setFilter] = useState<FileFilter>("all");
+  const [detail, setDetail] = useState<FileItem | null>(null);
   const [gallery, setGallery] = useState<GalleryState | null>(null);
   const [online, setOnline] = useState(true);
   const [netTick, setNetTick] = useState(0);
@@ -214,6 +236,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
 
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const versionTarget = useRef<FileItem | null>(null);
   const controls = useRef<Map<string, CtlEntry>>(new Map());
   const sharePreparedRef = useRef<{ key: string; blob: Blob } | null>(null);
 
@@ -223,6 +246,10 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
   useEffect(() => {
     setSettings(loadSettings());
   }, []);
+
+  useEffect(() => {
+    setDlgErr("");
+  }, [dlg?.kind, !!dlg]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -290,7 +317,67 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
   function go(v: View) {
     setError("");
     if (v === "home") setFolder(null);
+    if (v === "files") setFilter("all");
+    setDetail(null);
     setView(v);
+  }
+
+  async function submitUnlock(e: FormEvent) {
+    e.preventDefault();
+    if (!drive) return;
+    setUnlockErr("");
+    setUnlockBusy(true);
+    try {
+      const d = await unlockDrive(drive, unlockPass);
+      setDrives((x) => x.map((it, i) => (i === idx ? d : it)));
+      setUnlockPass("");
+      setUnlockTick((x) => x + 1);
+    } catch (x) {
+      setUnlockErr(errMsg(x));
+    } finally {
+      setUnlockBusy(false);
+    }
+  }
+
+  function lockDrive() {
+    if (!drive || !drive.manifest.encrypted) return;
+    clearCachedDriveKey(drive.manifest.driveId);
+    setDrives((x) =>
+      x.map((d, i) =>
+        i === idx
+          ? { ...d, manifest: { ...d.manifest, name: "Drive terenkripsi", folders: [], locked: true } }
+          : d
+      )
+    );
+    setFiles([]);
+    setDetail(null);
+    gallery && setGallery(null);
+    setUnlockPass("");
+    setUnlockErr("");
+    setError("");
+  }
+
+  async function makeNewRecovery() {
+    if (!drive) return;
+    if (!confirm("Buat kode pemulihan baru? Kode pemulihan lama tidak berlaku lagi.")) return;
+    try {
+      const res = await regenerateRecovery(drive);
+      setDrives((x) => x.map((d, i) => (i === idx ? res.drive : d)));
+      setCopied(false);
+      setRecovery({ name: res.drive.manifest.name, code: res.recoveryCode });
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  }
+
+  async function copyRecovery() {
+    if (!recovery) return;
+    try {
+      await navigator.clipboard.writeText(recovery.code);
+      setCopied(true);
+    } catch {
+      setError("Tidak bisa menyalin otomatis. Salin kode secara manual.");
+    }
   }
 
   function changeSettings(patch: Partial<Settings>) {
@@ -327,8 +414,15 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
   }, [netTick]);
 
   useEffect(() => {
+    setFilter("all");
+    setDetail(null);
     if (!drive) {
       setFiles([]);
+      return;
+    }
+    if (drive.manifest.locked) {
+      setFiles([]);
+      setBusy(false);
       return;
     }
     let dead = false;
@@ -342,15 +436,29 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
       dead = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [driveId]);
+  }, [driveId, unlockTick]);
 
+  const locked = !!drive && !!drive.manifest.locked;
   const folders = drive?.manifest.folders ?? [];
   const subfolders = folders.filter((f) => f.parent === folder);
-  const here = files.filter((f) => f.folder === folder);
-  const totalSize = useMemo(() => files.reduce((a, f) => a + f.size, 0), [files]);
-  const recentFiles = useMemo(() => [...files].sort((a, b) => b.at - a.at), [files]);
+  const here = files.filter((f) => {
+    if (f.folder !== folder) return false;
+    if (filter === "trash") return !!f.trashed;
+    if (filter === "archive") return !f.trashed && !!f.archived;
+    return !f.trashed && !f.archived;
+  });
+  const hereSize = here.reduce((a, f) => a + f.size, 0);
+  const liveFiles = useMemo(() => files.filter((f) => !f.trashed), [files]);
+  const totalSize = useMemo(() => liveFiles.reduce((a, f) => a + f.size, 0), [liveFiles]);
+  const recentFiles = useMemo(
+    () => [...files].filter((f) => !f.trashed && !f.archived).sort((a, b) => b.at - a.at),
+    [files]
+  );
   const mediaFiles = useMemo(
-    () => [...files].filter((f) => fileKind(f.name, f.mime) !== "other").sort((a, b) => b.at - a.at),
+    () =>
+      [...files]
+        .filter((f) => !f.trashed && !f.archived && fileKind(f.name, f.mime) !== "other")
+        .sort((a, b) => b.at - a.at),
     [files]
   );
 
@@ -497,7 +605,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
     }
   }
 
-  async function onPick(list: FileList | null, opts: { preserve?: boolean } = {}) {
+  async function onPick(list: FileList | null, opts: { preserve?: boolean; versionOf?: FileItem } = {}) {
     if (!list || !list.length) return;
     const arr = Array.from(list);
     if (fileInput.current) fileInput.current.value = "";
@@ -511,6 +619,37 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
       return;
     }
     const d = drive;
+    if (opts.versionOf) {
+      const prev = opts.versionOf;
+      const f = arr[0];
+      if (!f) return;
+      const id = crypto.randomUUID();
+      addT({ id, name: f.name, kind: "up", size: f.size, progress: 0, state: "run", started: Date.now(), speed: 0 });
+      newCtl(id, f.size);
+      try {
+        const item = await uploadFile(
+          d,
+          f,
+          prev.folder,
+          {
+            waitIfPaused: waitFor(id),
+            onProgress: progressFor(id, f.size),
+            retry: settingsRef.current.retry,
+          },
+          { versionOf: prev }
+        );
+        setFiles((x) => x.map((it) => (it.id === item.id ? item : it)));
+        patchT(id, { state: "done", progress: 1 });
+        notify("backup", "Versi baru tersimpan", `${item.name} versi ${item.version} sudah tersimpan di Telegram.`);
+      } catch (e) {
+        const msg = errMsg(e);
+        patchT(id, { state: "error", error: msg });
+        notify("failure", "Unggahan gagal", `${f.name}: ${msg}`);
+      } finally {
+        controls.current.delete(id);
+      }
+      return;
+    }
     const s = settingsRef.current;
     let folderFor: (f: File) => string | null = () => folder;
     if (opts.preserve && s.keepFolderStructure) {
@@ -748,11 +887,12 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
   async function deleteEntry(entry: GalleryEntry) {
     const { item, driveId: dId, drive: d } = entry;
     if (!d) return;
-    if (!confirm(`Hapus "${item.name}"? File di Telegram akan ikut terhapus.`)) return;
+    if (!confirm(`Hapus permanen "${item.name}"? Semua versi file di Telegram akan ikut terhapus.`)) return;
     try {
       await deleteFile(d, item);
       dropThumb(`${dId}:${item.id}`);
       setFiles((x) => x.filter((f) => f.id !== item.id));
+      setDetail((cur) => (cur && cur.id === item.id ? null : cur));
       removeGalleryEntry(dId, item.id);
     } catch (e) {
       setError(errMsg(e));
@@ -764,18 +904,84 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
     if (e) void deleteEntry(e);
   }
 
+  async function applyState(f: FileItem, patch: { trashed?: number | null; archived?: boolean }) {
+    if (!drive) return;
+    setError("");
+    try {
+      const updated = await setFileState(drive, f, patch);
+      setFiles((x) =>
+        x.map((it) =>
+          it.id === updated.id
+            ? {
+                ...it,
+                ...updated,
+                versions: updated.versions ?? it.versions,
+              }
+            : it
+        )
+      );
+      setDetail((cur) => (cur && cur.id === updated.id ? { ...cur, ...updated } : cur));
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  }
+
+  function trashItem(f: FileItem) {
+    void applyState(f, { trashed: Date.now() });
+  }
+
+  async function restoreItem(f: FileItem) {
+    await applyState(f, { trashed: null });
+  }
+
+  async function toggleArchive(f: FileItem) {
+    await applyState(f, { archived: !f.archived });
+  }
+
+  async function deletePermanently(f: FileItem) {
+    const e = entryOf(f);
+    if (e) await deleteEntry(e);
+  }
+
+  function openVersionPicker(f: FileItem) {
+    if (!drive || locked) return;
+    setDetail(null);
+    versionTarget.current = f;
+    fileInput.current?.click();
+  }
+
+  async function downloadVersion(f: FileItem, ver: FileVersion) {
+    if (!drive) return;
+    const item: FileItem = {
+      ...f,
+      size: ver.size,
+      at: ver.at,
+      parts: ver.parts,
+      version: ver.v,
+    };
+    await downloadEntry({ item, drive, driveId: drive.manifest.driveId });
+  }
+
   async function submitDialog(e: FormEvent) {
     e.preventDefault();
     if (!dlg) return;
     const name = dlg.value.trim();
     if (!name) return;
     setDlgBusy(true);
+    setDlgErr("");
     setError("");
     try {
       if (dlg.kind === "drive") {
-        const d = await createDrive(name);
-        setDrives((x) => [...x, d]);
+        const pass = dlg.pass ?? "";
+        if (pass.length < 8) throw new Error("Kata sandi enkripsi minimal 8 karakter.");
+        if (pass !== (dlg.pass2 ?? "")) throw new Error("Ulangi kata sandi enkripsi tidak sama.");
+        const res = await createDrive(name, pass);
+        setDrives((x) => [...x, res.drive]);
         setIdx(drives.length);
+        setFilter("all");
+        setFolder(null);
+        setCopied(false);
+        setRecovery({ name: res.drive.manifest.name, code: res.recoveryCode });
       } else if (drive) {
         const m = {
           ...drive.manifest,
@@ -786,7 +992,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
       }
       setDlg(null);
     } catch (x) {
-      setError(errMsg(x));
+      setDlgErr(errMsg(x));
     } finally {
       setDlgBusy(false);
     }
@@ -923,7 +1129,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                 </select>
               )}
             </div>
-            {(view === "home" || view === "files") && drive && (
+            {(view === "home" || view === "files") && drive && !locked && (
               <div className="actions">
                 <button
                   className="round glass"
@@ -953,7 +1159,33 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
           </div>
         )}
 
-        {view === "home" && (
+        {view !== "settings" && locked && drive && (
+          <form className="card glass unlock-card" onSubmit={submitUnlock}>
+            <h2>Drive terkunci</h2>
+            <p className="hint">
+              Drive ini terenkripsi. Masukkan kata sandi enkripsi atau kode pemulihan (NS-...) untuk membuka
+              metadata dan file di dalamnya.
+            </p>
+            <div className="field">
+              <label htmlFor="unlockDrive">Kata sandi enkripsi / kode pemulihan</label>
+              <input
+                id="unlockDrive"
+                type="password"
+                autoComplete="off"
+                value={unlockPass}
+                onChange={(e) => setUnlockPass(e.target.value)}
+                autoFocus
+              />
+            </div>
+            {unlockErr && <p className="err">{unlockErr}</p>}
+            <button className="btn" type="submit" disabled={unlockBusy || !unlockPass.trim()}>
+              {unlockBusy ? "Membuka..." : "Buka kunci"}
+            </button>
+            <p className="hint">Kunci drive hanya disimpan selama sesi ini dan hilang saat keluar atau menutup aplikasi.</p>
+          </form>
+        )}
+
+        {view === "home" && !locked && (
           <>
             {!drive && !busy && (
               <div className="empty glass">
@@ -981,7 +1213,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                   <small>Drive aktif</small>
                   <h2>{drive.manifest.name}</h2>
                   <p>
-                    {files.length} file · {fmtBytes(totalSize)} · {folders.length} folder
+                    {liveFiles.length} file · {fmtBytes(totalSize)} · {folders.length} folder
                   </p>
                 </section>
 
@@ -991,7 +1223,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                       <IconFolder />
                     </span>
                     <b>Semua file</b>
-                    <small>{files.length} file di drive</small>
+                    <small>{liveFiles.length} file di drive</small>
                   </button>
                   <button className="quick glass" onClick={() => go("gallery")}>
                     <span className="set-ico">
@@ -1048,7 +1280,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
           </>
         )}
 
-        {view === "files" && (
+        {view === "files" && !locked && (
           <>
             {!drive && !busy && (
               <div className="empty glass">
@@ -1091,9 +1323,23 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                   )}
                 </nav>
 
+                <div className="file-filter glass" role="group" aria-label="Filter file">
+                  <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
+                    Semua
+                  </button>
+                  <button type="button" aria-pressed={filter === "archive"} onClick={() => setFilter("archive")}>
+                    Arsip
+                  </button>
+                  <button type="button" aria-pressed={filter === "trash"} onClick={() => setFilter("trash")}>
+                    Sampah
+                  </button>
+                </div>
+
                 <div className="listhead">
                   <p className="summary">
-                    {files.length} file · {fmtBytes(totalSize)} di drive ini
+                    {here.length} file
+                    {filter === "trash" ? " di sampah" : filter === "archive" ? " di arsip" : " di folder ini"} ·{" "}
+                    {fmtBytes(hereSize)}
                   </p>
                   <div className="viewtoggle glass" role="group" aria-label="Tampilan file">
                     <button
@@ -1117,7 +1363,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                   </div>
                 </div>
 
-                {subfolders.length > 0 && (
+                {filter === "all" && subfolders.length > 0 && (
                   <section className="grid" aria-label="Folder">
                     {subfolders.map((f, i) => {
                       const inFiles = files.filter((x) => x.folder === f.id);
@@ -1171,6 +1417,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                             <p>
                               {fmtBytes(f.size)} · {fmtDate(f.at)}
                               {f.parts && f.parts.length > 1 ? ` · ${f.parts.length} bagian` : ""}
+                              {f.version && f.version > 1 ? ` · v${f.version}` : ""}
                             </p>
                           </div>
                         </button>
@@ -1186,8 +1433,16 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                           <button
                             type="button"
                             className="mini"
-                            aria-label={`Hapus ${f.name}`}
-                            onClick={() => deleteItem(f)}
+                            aria-label={`Detail ${f.name}`}
+                            onClick={() => setDetail(f)}
+                          >
+                            <IconInfo />
+                          </button>
+                          <button
+                            type="button"
+                            className="mini"
+                            aria-label={`Pindah ${f.name} ke sampah`}
+                            onClick={() => trashItem(f)}
                           >
                             <IconTrash />
                           </button>
@@ -1213,6 +1468,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                             <p>
                               {fmtBytes(f.size)} · {fmtDate(f.at)}
                               {f.parts && f.parts.length > 1 ? ` · ${f.parts.length} bagian` : ""}
+                              {f.version && f.version > 1 ? ` · v${f.version}` : ""}
                             </p>
                           </div>
                         </button>
@@ -1228,8 +1484,16 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                           <button
                             type="button"
                             className="mini"
-                            aria-label={`Hapus ${f.name}`}
-                            onClick={() => deleteItem(f)}
+                            aria-label={`Detail ${f.name}`}
+                            onClick={() => setDetail(f)}
+                          >
+                            <IconInfo />
+                          </button>
+                          <button
+                            type="button"
+                            className="mini"
+                            aria-label={`Pindah ${f.name} ke sampah`}
+                            onClick={() => trashItem(f)}
                           >
                             <IconTrash />
                           </button>
@@ -1241,8 +1505,22 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
 
                 {!busy && here.length === 0 && subfolders.length === 0 && (
                   <div className="empty glass">
-                    <b>Folder ini kosong</b>
-                    Tekan tombol plus untuk mengunggah file.
+                    {filter === "trash" ? (
+                      <>
+                        <b>Tempat sampah kosong</b>
+                        File yang dipindah ke sampah akan muncul di sini.
+                      </>
+                    ) : filter === "archive" ? (
+                      <>
+                        <b>Arsip kosong</b>
+                        File yang diarsipkan akan muncul di sini.
+                      </>
+                    ) : (
+                      <>
+                        <b>Folder ini kosong</b>
+                        Tekan tombol plus untuk mengunggah file.
+                      </>
+                    )}
                   </div>
                 )}
               </>
@@ -1250,7 +1528,7 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
           </>
         )}
 
-        {view === "gallery" && (
+        {view === "gallery" && !locked && (
           <>
             {!drive && !busy && (
               <div className="empty glass">
@@ -1380,6 +1658,16 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
             onRequestNotifications={() => void requestNotifications()}
             onPauseTransfer={pauseTransfer}
             onResumeTransfer={resumeTransfer}
+            onOpenTrash={() => {
+              go("files");
+              setFilter("trash");
+            }}
+            onOpenArchive={() => {
+              go("files");
+              setFilter("archive");
+            }}
+            onLockDrive={lockDrive}
+            onNewRecovery={() => void makeNewRecovery()}
           />
         )}
       </main>
@@ -1389,7 +1677,11 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
         type="file"
         multiple
         hidden
-        onChange={(e) => void onPick(e.target.files)}
+        onChange={(e) => {
+          const v = versionTarget.current;
+          versionTarget.current = null;
+          void onPick(e.target.files, v ? { versionOf: v } : {});
+        }}
       />
       <input
         ref={folderInput}
@@ -1451,6 +1743,112 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
         </>
       )}
 
+      {recovery && (
+        <div className="scrim">
+          <div className="modal glass" role="dialog" aria-modal="true" aria-label="Kode pemulihan">
+            <h2>Simpan kode pemulihan</h2>
+            <p className="hint">
+              Kode ini hanya ditampilkan sekali. Simpan di tempat aman untuk membuka drive &ldquo;{recovery.name}
+              &rdquo; jika lupa kata sandi enkripsi atau saat memasang ulang aplikasi.
+            </p>
+            <code className="recovery-code">{recovery.code}</code>
+            <button type="button" className="btn" onClick={() => void copyRecovery()}>
+              {copied ? "Tersalin" : "Salin kode"}
+            </button>
+            <button type="button" className="btn ghost" onClick={() => setRecovery(null)}>
+              Saya sudah menyimpan
+            </button>
+          </div>
+        </div>
+      )}
+
+      {detail && drive && !locked && (
+        <div className="scrim" onClick={() => setDetail(null)}>
+          <div
+            className="modal glass detail-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Detail ${detail.name}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2>{detail.name}</h2>
+            <p className="hint">
+              {fmtBytes(detail.size)} · {fmtDate(detail.at)}
+              {detail.version && detail.version > 1 ? ` · versi ${detail.version}` : ""}
+              {detail.parts && detail.parts.length > 1 ? ` · ${detail.parts.length} bagian` : ""}
+              {detail.archived ? " · diarsipkan" : ""}
+              {detail.trashed ? " · di sampah" : ""}
+            </p>
+            <div className="detail-actions">
+              {!detail.trashed && (
+                <button type="button" className="btn" onClick={() => downloadItem(detail)}>
+                  Unduh
+                </button>
+              )}
+              {!detail.trashed && (
+                <button type="button" className="btn ghost" onClick={() => openVersionPicker(detail)}>
+                  Unggah versi baru
+                </button>
+              )}
+              {!detail.trashed && (
+                <button type="button" className="btn ghost" onClick={() => void toggleArchive(detail)}>
+                  {detail.archived ? "Keluarkan dari arsip" : "Arsipkan"}
+                </button>
+              )}
+              {detail.trashed ? (
+                <>
+                  <button type="button" className="btn ghost" onClick={() => void restoreItem(detail)}>
+                    Pulihkan dari sampah
+                  </button>
+                  <button type="button" className="btn danger" onClick={() => void deletePermanently(detail)}>
+                    Hapus permanen
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    trashItem(detail);
+                    setDetail(null);
+                  }}
+                >
+                  Pindah ke sampah
+                </button>
+              )}
+              <button type="button" className="btn ghost" onClick={() => setDetail(null)}>
+                Tutup
+              </button>
+            </div>
+            {detail.versions && detail.versions.length > 0 && (
+              <div className="versions">
+                <p className="set-group-label">Riwayat versi</p>
+                {detail.versions.map((ver) => (
+                  <div key={ver.v} className="ver-row">
+                    <div>
+                      <b>
+                        Versi {ver.v}
+                        {ver.v === detail.version ? " · terbaru" : ""}
+                      </b>
+                      <small>
+                        {fmtDate(ver.at)} · {fmtBytes(ver.size)}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="set-pill"
+                      onClick={() => void downloadVersion(detail, ver)}
+                    >
+                      Unduh
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {dlg && (
         <div className="scrim" onClick={() => !dlgBusy && setDlg(null)}>
           <form className="modal glass" onClick={(e) => e.stopPropagation()} onSubmit={submitDialog}>
@@ -1467,8 +1865,34 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
               />
             </div>
             {dlg.kind === "drive" && (
-              <p className="hint">Dibuat sebagai channel Telegram privat baru di akunmu.</p>
+              <>
+                <div className="field">
+                  <label htmlFor="dpass">Kata sandi enkripsi drive (min. 8 karakter)</label>
+                  <input
+                    id="dpass"
+                    type="password"
+                    autoComplete="new-password"
+                    value={dlg.pass ?? ""}
+                    onChange={(e) => setDlg({ ...dlg, pass: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="dpass2">Ulangi kata sandi enkripsi</label>
+                  <input
+                    id="dpass2"
+                    type="password"
+                    autoComplete="new-password"
+                    value={dlg.pass2 ?? ""}
+                    onChange={(e) => setDlg({ ...dlg, pass2: e.target.value })}
+                  />
+                </div>
+                <p className="hint">
+                  Nama file, metadata, dan isi file dienkripsi AES-256 sebelum dikirim ke Telegram. Kode pemulihan
+                  akan ditampilkan setelah drive dibuat.
+                </p>
+              </>
             )}
+            {dlgErr && <p className="err">{dlgErr}</p>}
             <button className="btn" type="submit" disabled={dlgBusy || !dlg.value.trim()}>
               {dlgBusy ? "Membuat..." : "Buat"}
             </button>
