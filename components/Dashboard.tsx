@@ -31,6 +31,7 @@ import {
 import { FileKind, errMsg, fileKind, fmtBytes, fmtDate, guessMime } from "@/lib/format";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "@/lib/settings";
 import { ensureServiceWorker, installStreamBridge } from "@/lib/stream";
+import { hasNativeShare, shareBlobNative } from "@/lib/native";
 import { reconnectClient } from "@/lib/tg";
 import Gallery, { type GalleryEntry } from "./Gallery";
 import SettingsView from "./Settings";
@@ -880,16 +881,30 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
     const key = `${entry.driveId}:${item.id}`;
     const nav: any = typeof navigator !== "undefined" ? navigator : null;
     setError("");
-    if (!nav || typeof nav.share !== "function") {
-      setError("Browser ini belum mendukung berbagi file langsung. File akan diunduh supaya bisa dibagikan manual.");
-      await downloadEntry(entry);
-      return;
-    }
     if (wifiBlocked()) {
       setError("Transfer hanya lewat Wi-Fi diaktifkan di Pengaturan.");
       return;
     }
     const mime = guessMime(item.name, item.mime);
+
+    if (hasNativeShare()) {
+      try {
+        if (!online) throw new Error("Tidak ada koneksi internet.");
+        const blob = await runFetchKind("share", entry);
+        const ok = await shareBlobNative(blob, item.name, mime);
+        if (!ok) throw new Error("Menu berbagi Android tidak dapat dibuka.");
+      } catch (e: any) {
+        if (e?.name === "AbortError") return;
+        setError(errMsg(e));
+      }
+      return;
+    }
+
+    if (!nav || typeof nav.share !== "function") {
+      setError("Browser ini belum mendukung berbagi file langsung. File akan diunduh supaya bisa dibagikan manual.");
+      await downloadEntry(entry);
+      return;
+    }
 
     async function doShare(blob: Blob) {
       const file = new File([blob], item.name, { type: mime });

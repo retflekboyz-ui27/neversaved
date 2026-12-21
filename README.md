@@ -29,14 +29,13 @@ Demo: <https://neversaved.vercel.app> · Repo web: <https://github.com/retflekbo
   `BridgeMediaDataSource` (bukan `<video>` WebView), dan bila opsi **Enkripsi thumbnail** aktif,
   thumbnail disimpan sebagai cache terenkripsi permanen di penyimpanan internal aplikasi.
 - **Streaming video & audio**: di browser diputar lewat Service Worker dengan range request ke
-  Telegram. Di APK, video/audio diputar oleh **pemutar media native Android** (`MediaPlayer` +
-  `TextureView` + `MediaDataSource`) dengan kontrol native (putar/jeda, seek, posisi/waktu, tombol
-  kembali, tap untuk sembunyikan bilah) — tidak memakai elemen `<video>` WebView sehingga tetap
-  berfungsi meski WebView tidak mendukung codec/streaming. Tidak perlu mengunduh seluruh file lebih
-  dulu. Jika streaming tidak didukung (browser tanpa Service Worker/secure context), otomatis
-  kembali ke mode unduh lalu putar.
-- **Tombol Bagikan** di galeri: memakai Web Share API (`navigator.share` dengan file)
-  supaya media bisa langsung dibagikan ke aplikasi/platform lain tanpa diunduh manual
+  Telegram. Di APK, video/audio diputar oleh elemen `<video>`/`<audio>` WebView yang request
+  `/__ns_stream/...`-nya dicegat native dan diisi potongan byte dari Telegram (jalur pertama yang
+  stabil dan cepat). Tidak perlu mengunduh seluruh file lebih dulu. Jika streaming tidak didukung
+  (browser tanpa Service Worker/secure context), otomatis kembali ke mode unduh lalu putar.
+- **Tombol Bagikan** di galeri: di web memakai Web Share API (`navigator.share` dengan file); di APK
+  memakai bridge native `shareBegin/shareWrite/shareEnd` yang langsung membuka menu berbagi Android
+  (`Intent.ACTION_SEND` lewat FileProvider) tanpa menyimpan file ke folder Download
 - **Pengaturan** bergaya aplikasi mobile: Akun, Cadangan, Penyimpanan, Penampilan, Pemutaran,
   Notifikasi, Keamanan, Izin, Lanjutan (transfer, retry, log), dan Tentang. Preferensi tersimpan di browser
 - **Navigasi bawah**: Beranda, File, Galeri, Pengaturan
@@ -104,10 +103,12 @@ dibangun otomatis lewat GitHub Actions: web app ini diekspor statis (`npm run bu
 GitHub Secrets, dan `versionCode` naik tiap build sehingga update bisa dipasang tanpa uninstall.
 Workflow di repo Android mengambil repo ini dari branch `main`, jadi setiap push ke `main` di repo
 web bisa memicu build ulang (manual lewat Actions → Run workflow). Di aplikasi Android, `saveBlob()`
-memakai bridge native `NeversavedNative` untuk menyimpan unduhan ke `Download/Neversaved/`, dan
-bridge yang sama menyediakan secure store Android Keystore untuk sesi login + kunci drive (tidak
-perlu sandi tiap membuka APK). APK memakai **pemutar media native** (MediaPlayer + TextureView +
-MediaDataSource) untuk video/audio, **MediaMetadataRetriever** native untuk thumbnail video, serta
+memakai bridge native `NeversavedNative` untuk menyimpan unduhan ke `Download/Neversaved/`, berbagi
+file langsung ke menu share Android (`shareBegin/shareWrite/shareEnd` lewat FileProvider, tanpa
+simpan ke Download), dan menyediakan secure store Android Keystore untuk sesi login + kunci drive
+(tidak perlu sandi tiap membuka APK). APK memutar video/audio lewat elemen `<video>`/`<audio>`
+WebView dengan bridge streaming range native (kode pemutar native `MediaPlayer` masih ada tetapi
+tidak dipakai karena lambat), memakai **MediaMetadataRetriever** native untuk thumbnail video, serta
 meneruskan gesture Back Android ke riwayat navigasi tab/halaman (galeri, detail, dialog, subhalaman
 Pengaturan) sebelum keluar aplikasi. Di **Pengaturan → Keamanan → Privasi**, APK menyediakan tiga
 opsi native yang benar-benar aktif: **Kunci aplikasi** (verifikasi PIN/pola/sidik jari perangkat via

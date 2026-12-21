@@ -107,6 +107,70 @@ export function closeNativeMedia(): void {
   } catch {}
 }
 
+/* ---------- berbagi file native (Android share sheet) ---------- */
+
+type NativeShareBridge = {
+  shareBegin: (name: string, mime: string) => void;
+  shareWrite: (base64: string) => void;
+  shareEnd: () => void;
+  shareCancel: () => void;
+};
+
+function shareBridge(): NativeShareBridge | null {
+  const n = bridge();
+  if (
+    n &&
+    typeof n.shareBegin === "function" &&
+    typeof n.shareWrite === "function" &&
+    typeof n.shareEnd === "function" &&
+    typeof n.shareCancel === "function"
+  ) {
+    return n as unknown as NativeShareBridge;
+  }
+  return null;
+}
+
+/** true bila aplikasi Android bisa membuka menu berbagi tanpa unduh manual. */
+export function hasNativeShare(): boolean {
+  return !!shareBridge();
+}
+
+/**
+ * Kirim isi file ke aplikasi Android lalu buka menu berbagi sistem.
+ * Mengembalikan false bila bridge tidak tersedia atau gagal.
+ */
+export async function shareBlobNative(blob: Blob, name: string, mime: string): Promise<boolean> {
+  const b = shareBridge();
+  if (!b) return false;
+  const safeName = String(name || "file");
+  const safeMime = String(mime || blob.type || "application/octet-stream");
+  try {
+    b.shareBegin(safeName, safeMime);
+  } catch {
+    return false;
+  }
+  try {
+    const CHUNK = 512 * 1024;
+    const STEP = 0x8000;
+    for (let off = 0; off < blob.size; off += CHUNK) {
+      const bytes = new Uint8Array(await blob.slice(off, off + CHUNK).arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += STEP) {
+        bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + STEP)) as any);
+      }
+      b.shareWrite(btoa(bin));
+      if (Math.floor(off / CHUNK) % 4 === 3) await new Promise((r) => setTimeout(r, 0));
+    }
+    b.shareEnd();
+    return true;
+  } catch {
+    try {
+      b.shareCancel();
+    } catch {}
+    return false;
+  }
+}
+
 /* ---------- thumbnail video native (MediaMetadataRetriever) ---------- */
 
 type NativeThumbBridge = {
