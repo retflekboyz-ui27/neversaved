@@ -19,7 +19,7 @@ Demo: <https://neversaved.vercel.app> · Repo web: <https://github.com/retflekbo
   - Deteksi duplikat: file dengan nama dan ukuran yang sama di drive yang sama dilewati otomatis
   - Semua file (foto, audio, video, dokumen) diunggah apa adanya sebagai dokumen Telegram
     (tidak dikompresi/dikonversi jadi foto) supaya byte dan nama file tetap utuh
-- Tampilan file bisa dipilih **Grid** atau **Daftar** (diingat di browser)
+- **Tampilan file bisa dipilih Grid atau Daftar (diingat di browser). Ada mode Seleksi di halaman File: tekan Pilih, lalu pilih file satu per satu atau Pilih semua, dan lakukan aksi massal (Unduh, Arsipkan/Keluarkan dari arsip, Pindah ke sampah/Pulihkan, atau Hapus permanen di Sampah). Tombol Back Android keluar dari mode seleksi lebih dulu.**
 - **Galeri**: tab Galeri menampilkan grid media dengan thumbnail foto dan video, lalu tap untuk membuka
   galeri layar penuh dengan geser/swipe atau tombol panah. Tap area kosong/tengah media untuk
   menyembunyikan atau menampilkan kembali bilah atas & bawah.

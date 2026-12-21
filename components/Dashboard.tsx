@@ -35,6 +35,7 @@ import { reconnectClient } from "@/lib/tg";
 import Gallery, { type GalleryEntry } from "./Gallery";
 import SettingsView from "./Settings";
 import {
+  IconCheck,
   IconDown,
   IconFile,
   IconFolder,
@@ -228,6 +229,8 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockTick, setUnlockTick] = useState(0);
   const [filter, setFilter] = useState<FileFilter>("all");
+  const [selectMode, setSelectMode] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [detail, setDetail] = useState<FileItem | null>(null);
   const [gallery, setGallery] = useState<GalleryState | null>(null);
   const [online, setOnline] = useState(true);
@@ -252,6 +255,17 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
 
   const drive: Drive | undefined = drives[idx];
   const driveId = drive?.manifest.driveId;
+
+  useEffect(() => {
+    setSelected(new Set());
+  }, [folder, filter, driveId]);
+
+  useEffect(() => {
+    if (view !== "files") {
+      setSelectMode(false);
+      setSelected(new Set());
+    }
+  }, [view]);
 
   useEffect(() => {
     setSettings(loadSettings());
@@ -489,6 +503,8 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
     return !f.trashed && !f.archived;
   });
   const hereSize = here.reduce((a, f) => a + f.size, 0);
+  const selectedItems = here.filter((f) => selected.has(f.id));
+  const allSelected = here.length > 0 && selectedItems.length === here.length;
   const liveFiles = useMemo(() => files.filter((f) => !f.trashed), [files]);
   const totalSize = useMemo(() => liveFiles.reduce((a, f) => a + f.size, 0), [liveFiles]);
   const recentFiles = useMemo(
@@ -989,6 +1005,96 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
     if (e) await deleteEntry(e);
   }
 
+  function enterSelect() {
+    setSelected(new Set());
+    setSelectMode(true);
+  }
+
+  function leaveSelect() {
+    setSelectMode(false);
+    setSelected(new Set());
+  }
+
+  function toggleSelect(id: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    setSelected(allSelected ? new Set() : new Set(here.map((f) => f.id)));
+  }
+
+  async function bulkDownloadSelected() {
+    if (!drive) return;
+    const items = selectedItems;
+    if (!items.length) return;
+    if (wifiBlocked()) {
+      setError("Transfer hanya lewat Wi-Fi diaktifkan di Pengaturan.");
+      return;
+    }
+    setError("");
+    const dId = drive.manifest.driveId;
+    for (const f of items) {
+      await downloadEntry({ item: f, drive, driveId: dId });
+    }
+    leaveSelect();
+  }
+
+  async function bulkPatchSelected(patch: { trashed?: number | null; archived?: boolean }) {
+    if (!drive) return;
+    const items = selectedItems;
+    if (!items.length) return;
+    setError("");
+    for (const f of items) {
+      try {
+        const updated = await setFileState(drive, f, patch);
+        setFiles((x) =>
+          x.map((it) =>
+            it.id === updated.id
+              ? { ...it, ...updated, versions: updated.versions ?? it.versions }
+              : it
+          )
+        );
+      } catch (e) {
+        setError(errMsg(e));
+        break;
+      }
+    }
+    setSelected(new Set());
+  }
+
+  async function bulkDeleteSelected() {
+    if (!drive) return;
+    const items = selectedItems;
+    if (!items.length) return;
+    if (
+      !confirm(
+        `Hapus permanen ${items.length} file terpilih? Semua versi file di Telegram akan ikut terhapus.`
+      )
+    ) {
+      return;
+    }
+    setError("");
+    const dId = drive.manifest.driveId;
+    for (const f of items) {
+      try {
+        await deleteFile(drive, f);
+        dropThumb(`${dId}:${f.id}`);
+        removeGalleryEntry(dId, f.id);
+        setFiles((x) => x.filter((it) => it.id !== f.id));
+        setDetail((cur) => (cur && cur.id === f.id ? null : cur));
+      } catch (e) {
+        setError(errMsg(e));
+        break;
+      }
+    }
+    setSelected(new Set());
+  }
+
   function openVersionPicker(f: FileItem) {
     if (!drive || locked) return;
     setDetail(null);
@@ -1138,6 +1244,10 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
     }
     if (detail) {
       setDetail(null);
+      return true;
+    }
+    if (view === "files" && selectMode) {
+      leaveSelect();
       return true;
     }
     if (navStack.current.length) {
@@ -1438,27 +1548,110 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                     {filter === "trash" ? " di sampah" : filter === "archive" ? " di arsip" : " di folder ini"} ·{" "}
                     {fmtBytes(hereSize)}
                   </p>
-                  <div className="viewtoggle glass" role="group" aria-label="Tampilan file">
-                    <button
-                      type="button"
-                      aria-pressed={settings.fileGrid}
-                      aria-label="Tampilan grid"
-                      title="Grid"
-                      onClick={() => changeSettings({ fileGrid: true })}
-                    >
-                      <IconGrid />
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={!settings.fileGrid}
-                      aria-label="Tampilan daftar"
-                      title="Daftar"
-                      onClick={() => changeSettings({ fileGrid: false })}
-                    >
-                      <IconList />
-                    </button>
+                  <div className="listhead-right">
+                    {here.length > 0 && (
+                      <button
+                        type="button"
+                        className={`sel-toggle glass${selectMode ? " on" : ""}`}
+                        aria-pressed={selectMode}
+                        onClick={() => (selectMode ? leaveSelect() : enterSelect())}
+                      >
+                        {selectMode ? "Selesai" : "Pilih"}
+                      </button>
+                    )}
+                    <div className="viewtoggle glass" role="group" aria-label="Tampilan file">
+                      <button
+                        type="button"
+                        aria-pressed={settings.fileGrid}
+                        aria-label="Tampilan grid"
+                        title="Grid"
+                        onClick={() => changeSettings({ fileGrid: true })}
+                      >
+                        <IconGrid />
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={!settings.fileGrid}
+                        aria-label="Tampilan daftar"
+                        title="Daftar"
+                        onClick={() => changeSettings({ fileGrid: false })}
+                      >
+                        <IconList />
+                      </button>
+                    </div>
                   </div>
                 </div>
+
+                {selectMode && (
+                  <div className="selpanel glass" aria-label="Aksi file terpilih">
+                    <div className="selpanel-head">
+                      <button type="button" className="sel-pill" onClick={toggleSelectAll}>
+                        {allSelected ? "Batal pilih semua" : "Pilih semua"}
+                      </button>
+                      <span>{selectedItems.length} dipilih</span>
+                    </div>
+                    <div className="selpanel-actions">
+                      <button
+                        type="button"
+                        className="sel-pill"
+                        disabled={!selectedItems.length}
+                        onClick={() => void bulkDownloadSelected()}
+                      >
+                        Unduh
+                      </button>
+                      {filter === "trash" ? (
+                        <>
+                          <button
+                            type="button"
+                            className="sel-pill"
+                            disabled={!selectedItems.length}
+                            onClick={() => void bulkPatchSelected({ trashed: null })}
+                          >
+                            Pulihkan
+                          </button>
+                          <button
+                            type="button"
+                            className="sel-pill danger"
+                            disabled={!selectedItems.length}
+                            onClick={() => void bulkDeleteSelected()}
+                          >
+                            Hapus permanen
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {filter === "archive" ? (
+                            <button
+                              type="button"
+                              className="sel-pill"
+                              disabled={!selectedItems.length}
+                              onClick={() => void bulkPatchSelected({ archived: false })}
+                            >
+                              Keluarkan dari arsip
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="sel-pill"
+                              disabled={!selectedItems.length}
+                              onClick={() => void bulkPatchSelected({ archived: true })}
+                            >
+                              Arsipkan
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="sel-pill danger"
+                            disabled={!selectedItems.length}
+                            onClick={() => void bulkPatchSelected({ trashed: Date.now() })}
+                          >
+                            Pindah ke sampah
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {filter === "all" && subfolders.length > 0 && (
                   <section className="grid" aria-label="Folder">
@@ -1500,103 +1693,131 @@ export default function Dashboard({ meName, onLogout }: { meName: string; onLogo
                     style={{ marginTop: subfolders.length ? 14 : 0, ...fileColsStyle }}
                     aria-label="File"
                   >
-                    {here.map((f) => (
-                      <article key={f.id || f.msgId} className="fcard glass">
-                        <button
-                          type="button"
-                          className="fcard-open"
-                          onClick={() => openGallery(f)}
-                          aria-label={`Buka ${f.name}`}
+                    {here.map((f) => {
+                      const isSel = selected.has(f.id);
+                      return (
+                        <article
+                          key={f.id || f.msgId}
+                          className={`fcard glass${selectMode ? " selecting" : ""}${isSel ? " selected" : ""}`}
                         >
-                          <Thumb key={`${thumbEpoch}:${thumbKeyOf(f)}`} drive={drive} item={f} thumbKey={thumbKeyOf(f)} big />
-                          <div className="fcard-info">
-                            <h3>{f.name}</h3>
-                            <p>
-                              {fmtBytes(f.size)} · {fmtDate(f.at)}
-                              {f.parts && f.parts.length > 1 ? ` · ${f.parts.length} bagian` : ""}
-                              {f.version && f.version > 1 ? ` · v${f.version}` : ""}
-                            </p>
-                          </div>
-                        </button>
-                        <div className="fcard-actions">
+                          {selectMode && (
+                            <span className={`fcheck${isSel ? " on" : ""}`} aria-hidden="true">
+                              {isSel && <IconCheck />}
+                            </span>
+                          )}
                           <button
                             type="button"
-                            className="mini"
-                            aria-label={`Unduh ${f.name}`}
-                            onClick={() => downloadItem(f)}
+                            className="fcard-open"
+                            onClick={() => (selectMode ? toggleSelect(f.id) : openGallery(f))}
+                            aria-label={selectMode ? `${isSel ? "Batalkan pilih" : "Pilih"} ${f.name}` : `Buka ${f.name}`}
+                            aria-pressed={selectMode ? isSel : undefined}
                           >
-                            <IconDown />
+                            <Thumb key={`${thumbEpoch}:${thumbKeyOf(f)}`} drive={drive} item={f} thumbKey={thumbKeyOf(f)} big />
+                            <div className="fcard-info">
+                              <h3>{f.name}</h3>
+                              <p>
+                                {fmtBytes(f.size)} · {fmtDate(f.at)}
+                                {f.parts && f.parts.length > 1 ? ` · ${f.parts.length} bagian` : ""}
+                                {f.version && f.version > 1 ? ` · v${f.version}` : ""}
+                              </p>
+                            </div>
                           </button>
-                          <button
-                            type="button"
-                            className="mini"
-                            aria-label={`Detail ${f.name}`}
-                            onClick={() => setDetail(f)}
-                          >
-                            <IconInfo />
-                          </button>
-                          <button
-                            type="button"
-                            className="mini"
-                            aria-label={`Pindah ${f.name} ke sampah`}
-                            onClick={() => trashItem(f)}
-                          >
-                            <IconTrash />
-                          </button>
-                        </div>
-                      </article>
-                    ))}
+                          {!selectMode && (
+                            <div className="fcard-actions">
+                              <button
+                                type="button"
+                                className="mini"
+                                aria-label={`Unduh ${f.name}`}
+                                onClick={() => downloadItem(f)}
+                              >
+                                <IconDown />
+                              </button>
+                              <button
+                                type="button"
+                                className="mini"
+                                aria-label={`Detail ${f.name}`}
+                                onClick={() => setDetail(f)}
+                              >
+                                <IconInfo />
+                              </button>
+                              <button
+                                type="button"
+                                className="mini"
+                                aria-label={`Pindah ${f.name} ke sampah`}
+                                onClick={() => trashItem(f)}
+                              >
+                                <IconTrash />
+                              </button>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
                   </section>
                 )}
 
                 {here.length > 0 && !settings.fileGrid && (
                   <section className="stack" style={{ marginTop: subfolders.length ? 14 : 0 }} aria-label="File">
-                    {here.map((f) => (
-                      <div key={f.id || f.msgId} className="row glass file-row">
-                        <button
-                          type="button"
-                          className="file-main"
-                          onClick={() => openGallery(f)}
-                          aria-label={`Buka ${f.name}`}
+                    {here.map((f) => {
+                      const isSel = selected.has(f.id);
+                      return (
+                        <div
+                          key={f.id || f.msgId}
+                          className={`row glass file-row${selectMode ? " selecting" : ""}${isSel ? " selected" : ""}`}
                         >
-                          <Thumb key={`${thumbEpoch}:${thumbKeyOf(f)}`} drive={drive} item={f} thumbKey={thumbKeyOf(f)} />
-                          <div className="info">
-                            <h3>{f.name}</h3>
-                            <p>
-                              {fmtBytes(f.size)} · {fmtDate(f.at)}
-                              {f.parts && f.parts.length > 1 ? ` · ${f.parts.length} bagian` : ""}
-                              {f.version && f.version > 1 ? ` · v${f.version}` : ""}
-                            </p>
-                          </div>
-                        </button>
-                        <div className="end">
+                          {selectMode && (
+                            <span className={`fcheck${isSel ? " on" : ""}`} aria-hidden="true">
+                              {isSel && <IconCheck />}
+                            </span>
+                          )}
                           <button
                             type="button"
-                            className="mini"
-                            aria-label={`Unduh ${f.name}`}
-                            onClick={() => downloadItem(f)}
+                            className="file-main"
+                            onClick={() => (selectMode ? toggleSelect(f.id) : openGallery(f))}
+                            aria-label={selectMode ? `${isSel ? "Batalkan pilih" : "Pilih"} ${f.name}` : `Buka ${f.name}`}
+                            aria-pressed={selectMode ? isSel : undefined}
                           >
-                            <IconDown />
+                            <Thumb key={`${thumbEpoch}:${thumbKeyOf(f)}`} drive={drive} item={f} thumbKey={thumbKeyOf(f)} />
+                            <div className="info">
+                              <h3>{f.name}</h3>
+                              <p>
+                                {fmtBytes(f.size)} · {fmtDate(f.at)}
+                                {f.parts && f.parts.length > 1 ? ` · ${f.parts.length} bagian` : ""}
+                                {f.version && f.version > 1 ? ` · v${f.version}` : ""}
+                              </p>
+                            </div>
                           </button>
-                          <button
-                            type="button"
-                            className="mini"
-                            aria-label={`Detail ${f.name}`}
-                            onClick={() => setDetail(f)}
-                          >
-                            <IconInfo />
-                          </button>
-                          <button
-                            type="button"
-                            className="mini"
-                            aria-label={`Pindah ${f.name} ke sampah`}
-                            onClick={() => trashItem(f)}
-                          >
-                            <IconTrash />
-                          </button>
+                          {!selectMode && (
+                            <div className="end">
+                              <button
+                                type="button"
+                                className="mini"
+                                aria-label={`Unduh ${f.name}`}
+                                onClick={() => downloadItem(f)}
+                              >
+                                <IconDown />
+                              </button>
+                              <button
+                                type="button"
+                                className="mini"
+                                aria-label={`Detail ${f.name}`}
+                                onClick={() => setDetail(f)}
+                              >
+                                <IconInfo />
+                              </button>
+                              <button
+                                type="button"
+                                className="mini"
+                                aria-label={`Pindah ${f.name} ke sampah`}
+                                onClick={() => trashItem(f)}
+                              >
+                                <IconTrash />
+                              </button>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </section>
                 )}
 

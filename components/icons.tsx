@@ -45,6 +45,9 @@ export const IconPlay = () => (
 export const IconClose = () => (
   <svg {...p} strokeWidth={2.2}><path d="M6 6l12 12M18 6 6 18" /></svg>
 );
+export const IconCheck = () => (
+  <svg {...p} strokeWidth={2.6}><path d="M5 12.5l4.3 4.3L19 7" /></svg>
+);
 export const IconImage = () => (
   <svg {...p}><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><circle cx="9" cy="10" r="1.6" /><path d="m4.5 17 5-4.5 3.5 3 2.5-2 4 3.5" /></svg>
 );
