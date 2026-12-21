@@ -251,7 +251,7 @@ main{width:100%;min-width:0;max-width:1040px;margin:0 auto;padding:max(20px,env(
 .gal-title{flex:1;min-width:0;text-align:center;padding:0 4px}
 .gal-title b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gal-title small{display:block;font-size:11.5px;color:rgba(255,255,255,.62);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gal-stage{position:relative;flex:1;min-height:0;min-width:0;width:100%;height:100%}
+.gal-stage{position:relative;flex:1;min-height:0;min-width:0;width:100%;height:auto}
 .gal-track{display:flex;width:100%;height:100%;overflow-x:auto;overflow-y:hidden;
   scroll-snap-type:x mandatory;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;
   scrollbar-width:none;touch-action:pan-x pan-y}
@@ -290,7 +290,7 @@ main{width:100%;min-width:0;max-width:1040px;margin:0 auto;padding:max(20px,env(
 .gal-nav.prev{left:8px}
 .gal-nav.next{right:8px}
 .gal-nav svg{width:22px;height:22px}
-.gal-bottom{position:absolute;left:0;right:0;bottom:0;z-index:4;display:flex;gap:4px;justify-content:space-around;
+.gal-bottom{position:relative;flex:none;z-index:4;display:flex;gap:4px;justify-content:space-around;
   align-items:stretch;padding:14px 10px calc(12px + env(safe-area-inset-bottom));
   background:linear-gradient(0deg,rgba(0,0,0,.88),rgba(0,0,0,.55) 65%,transparent);width:100%;
   transition:transform .22s ease,opacity .2s ease}
