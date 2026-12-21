@@ -40,26 +40,6 @@ export function hasNativeStreaming(): boolean {
   return !!nativeStreamBridge();
 }
 
-function unregisterServiceWorkers(): void {
-  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
-  try {
-    const sw = navigator.serviceWorker as ServiceWorkerContainer & {
-      getRegistrations?: () => Promise<ServiceWorkerRegistration[]>;
-    };
-    if (typeof sw.getRegistrations === "function") {
-      sw.getRegistrations()
-        .then((regs) => {
-          for (const r of regs) {
-            try {
-              void r.unregister().catch(() => {});
-            } catch {}
-          }
-        })
-        .catch(() => {});
-    }
-  } catch {}
-}
-
 /* ---------- bridge Service Worker (web) ---------- */
 
 function installBridge() {
@@ -254,17 +234,11 @@ function installNativeHooks() {
 export function installStreamBridge(): void {
   installNativeHooks();
   installBridge();
-  if (nativeStreamBridge()) unregisterServiceWorkers();
 }
 
-/** Daftarkan Service Worker (web) atau pakai streaming native Android. */
+/** Daftarkan Service Worker untuk streaming video/audio lewat range request. */
 export function ensureServiceWorker(): Promise<boolean> {
   installNativeHooks();
-  if (nativeStreamBridge()) {
-    installBridge();
-    unregisterServiceWorkers();
-    return Promise.resolve(true);
-  }
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return Promise.resolve(false);
   installBridge();
   if (navigator.serviceWorker.controller) return Promise.resolve(true);
@@ -296,7 +270,6 @@ export function ensureServiceWorker(): Promise<boolean> {
 }
 
 export function streamingActive(): boolean {
-  if (nativeStreamBridge()) return true;
   return (
     typeof navigator !== "undefined" &&
     "serviceWorker" in navigator &&

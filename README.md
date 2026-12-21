@@ -28,11 +28,11 @@ Demo: <https://neversaved.vercel.app> · Repo web: <https://github.com/retflekbo
   **MediaMetadataRetriever native Android** yang membaca langsung dari stream lewat
   `BridgeMediaDataSource` (bukan `<video>` WebView), dan bila opsi **Enkripsi thumbnail** aktif,
   thumbnail disimpan sebagai cache terenkripsi permanen di penyimpanan internal aplikasi.
-- **Streaming video & audio**: di browser diputar lewat Service Worker dengan range request ke
-  Telegram. Di APK, video/audio diputar oleh elemen `<video>`/`<audio>` WebView yang request
-  `/__ns_stream/...`-nya dicegat native dan diisi potongan byte dari Telegram (jalur pertama yang
-  stabil dan cepat). Tidak perlu mengunduh seluruh file lebih dulu. Jika streaming tidak didukung
-  (browser tanpa Service Worker/secure context), otomatis kembali ke mode unduh lalu putar.
+- **Streaming video & audio**: diputar oleh elemen `<video>`/`<audio>` melalui Service Worker
+  dengan range request ke Telegram (sama di web maupun APK, seperti APK versi 1.0.0) — tidak
+  memakai intersepsi stream native atau pemutar native. Tidak perlu mengunduh seluruh file lebih
+  dulu. Jika streaming tidak didukung (browser tanpa Service Worker/secure context), otomatis
+  kembali ke mode unduh lalu putar.
 - **Tombol Bagikan** di galeri: di web memakai Web Share API (`navigator.share` dengan file); di APK
   memakai bridge native `shareBegin/shareWrite/shareEnd` yang langsung membuka menu berbagi Android
   (`Intent.ACTION_SEND` lewat FileProvider) tanpa menyimpan file ke folder Download
@@ -107,8 +107,9 @@ memakai bridge native `NeversavedNative` untuk menyimpan unduhan ke `Download/Ne
 file langsung ke menu share Android (`shareBegin/shareWrite/shareEnd` lewat FileProvider, tanpa
 simpan ke Download), dan menyediakan secure store Android Keystore untuk sesi login + kunci drive
 (tidak perlu sandi tiap membuka APK). APK memutar video/audio lewat elemen `<video>`/`<audio>`
-WebView dengan bridge streaming range native (kode pemutar native `MediaPlayer` masih ada tetapi
-tidak dipakai karena lambat), memakai **MediaMetadataRetriever** native untuk thumbnail video, serta
+WebView dengan Service Worker streaming seperti versi 1.0.0 (kode pemutar native `MediaPlayer`
+dan intersepsi stream native sudah tidak dipakai), memakai **MediaMetadataRetriever** native
+untuk thumbnail video, serta
 meneruskan gesture Back Android ke riwayat navigasi tab/halaman (galeri, detail, dialog, subhalaman
 Pengaturan) sebelum keluar aplikasi. Di **Pengaturan → Keamanan → Privasi**, APK menyediakan tiga
 opsi native yang benar-benar aktif: **Kunci aplikasi** (verifikasi PIN/pola/sidik jari perangkat via
